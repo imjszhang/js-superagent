@@ -2,7 +2,7 @@
 
 ## Current status
 
-Version `0.16.0-alpha.0` is a release candidate for opt-in explicit request routing, dependency-scoped routing validation, verified process cleanup and shared execution deadlines. It is not yet published. Explicit routing requires a version-1 capable assessor and advances existing state to schema 16 through public configuration; merely installing this package or remaining in legacy mode does not opt in. Once schema 16 has been adopted, an older SDK must not open that state for writing. Consumer schedules and business queues remain outside this SDK. Candidate validation and publication evidence will be recorded separately before deployment.
+Version `0.16.0-alpha.0` was published on 2026-11-29 through GitHub trusted publishing. It adds opt-in explicit request routing, dependency-scoped routing validation, verified process cleanup and shared execution deadlines. See the [publication record below](#0160-alpha0-publication). Explicit routing requires a version-1 capable assessor and advances existing state to schema 16 through public configuration; merely installing this package or remaining in legacy mode does not opt in. Once schema 16 has been adopted, an older SDK must not open that state for writing. Consumer schedules and business queues remain outside this SDK. Candidate validation, publication and deployed acceptance remain separate evidence scopes.
 
 Version `0.15.0-alpha.23` was published on 2026-11-29 through GitHub trusted publishing. It corrects alpha.22's overstrict validation of unused metadata on Codex compaction notifications. It consumes only the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; native open-object extensions cannot invoke tools or replace the structured decision. See the [publication record below](#0150-alpha23-publication). Publication does not automatically upgrade deployments or recover historical notification failures; real channel delivery remains separate acceptance work.
 
@@ -31,7 +31,7 @@ The CI workflow performs the same preparation and retains an artifact. It cannot
 
 Update CHANGELOG, then use `npm version <exact-version> --no-git-tag-version` so package.json and package-lock.json agree. Keep prereleases on alpha/beta/rc as appropriate in publishConfig.tag; only a stable release uses latest. Run preparation, commit and push, and regenerate the final artifact from that commit. Do not reuse a version that already exists on npm.
 
-Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.23 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
+Git release tags use `v<package.version>`; `RELEASE_TAG=v0.16.0-alpha.0 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
 
 ## Trusted publishing from GitHub
 
@@ -218,3 +218,26 @@ Validation scopes:
 - The generic `js-superagent-skill` consumer passed **59/59** on Node 22.13.0 with the final SDK archive and `js-longrun@0.2.0-alpha.5`. An independent host application's suite passed **164/164** on Node 24. Both had zero failures, cancellations and skips and verified standard binding, exact archive/lock integrity and a single resolved SDK peer. The generic suite contains no host application's business code.
 
 This release corrects the observed completed-notification compatibility gap; it preserves the separate coordination-context freshness and retry policy. Publication and isolated consumer tests do not establish that a previously failed notification has recovered. Deployment, any authorized recovery attempt and real channel delivery require their own acceptance records.
+
+## 0.16.0-alpha.0 publication
+
+Published on 2026-11-29 through [attempt 1 of the trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46268054821/attempts/1) from clean source commit [`3b7a42a8260cd5a95b4609ac73ac8834d6f785a4`](https://github.com/imjszhang/js-superagent/commit/3b7a42a8260cd5a95b4609ac73ac8834d6f785a4). Preparation and publication both succeeded on that first attempt. The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.16.0-alpha.0) retain the original workflow archive and manifest. Later documentation commits do not replace that release source or its artifacts.
+
+| Artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.16.0-alpha.0` |
+| Archive SHA-256 | `95fbd5bf9373e460ae05b494dbd6022bdd4170e213c470f3bf3286c8cb680641` |
+| Registry integrity | `sha512-53Am21KjgElTnejZTEaKAx8hq4xdKaONWEZFa4nxKHr/N75whe/K+PlNTMqjLJXKT7nRlRW/AtfgksjdOuYGIw==` |
+| Manifest SHA-256 | `a81fe9ca21f38f4a23efc2a8715e20366310d1c7bf728e19cc945da848addcbb` |
+
+The registry archive, publishing artifact and final tested candidate were byte-identical. The workflow's manifest records this source and `sourceDirty: false`; `published: false` describes preparation only. A clean registry consumer on Node 24.22.1 and npm 11.19.1 verified exact lockfile integrity, CLI/SDK loading and the public observer's missing-state rejection without creating runtime state. `npm audit signatures --json --include-attestations` verified the registry signature and provenance with empty invalid/missing lists; the signed payload identifies this archive, source commit, repository, main ref, `publish.yml` and workflow attempt. At verification, `alpha` pointed to this version and historical `latest` remained `0.14.0-alpha.0`.
+
+The first read-only artifact download exceeded its 180-second network limit. No publication was repeated. The official artifact ZIP was then downloaded through the GitHub API and checked against GitHub's artifact ID, originating run/source, size and ZIP SHA-256 before applying the unchanged manifest, tarball, registry, signature and consumer checks. This download delay was separate from the successful publishing workflow.
+
+Validation scopes:
+
+- The publishing workflow passed **1,945/1,945 Node tests**, **154/154 core**, **154/154 SQLite**, declarations, upstream provenance and clean-package checks, with zero failures, cancellations or skips. [Final PR CI](https://github.com/imjszhang/js-superagent/actions/runs/46266668386) also passed the full check and **109/109** minimum-supported Node 22.13 contracts; [main CI](https://github.com/imjszhang/js-superagent/actions/runs/46267986921) passed at the released source.
+- The exact candidate package combination passed the skill's **60/60** on Node 22.13 and 24, scheduler **213/213**, and an independent host's **164/164** plus one actual managed-command intake acceptance test, without skips. These generic component checks do not depend on a host's private business implementation.
+- Local native-directory-event limitations, earlier CI failures, the corrected preview-registration race and bounded nested-child diagnostics remain in [routing/lifecycle validation](routing-lifecycle-validation.md). Runtime files run serially to isolate OS fixtures; no per-test timeout or assertion was relaxed. The complete successful release run does not rewrite the earlier failed observations.
+
+Opting in still requires a public revisioned configuration change and capable assessor, and advances state to schema 16. Installation does not opt in or upgrade existing deployments. Consumer queues, task cadence and real model/channel/business acceptance remain independent; publication does not retry historical work or establish live delivery.
