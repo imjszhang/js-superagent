@@ -191,7 +191,11 @@ export function validateWorkEventResult(value, { event, context = {} } = {}) {
 
 /** Durable work-event inbox; all state lives in the existing Store transaction. */
 export class CoordinationInbox {
-  constructor(store, { now = () => new Date().toISOString(), onEnqueue } = {}) { this.store = store; this.now = now; this.onEnqueue = onEnqueue; }
+  constructor(store, { now = () => new Date().toISOString(), onEnqueue, onChange } = {}) {
+    if (onChange !== undefined && typeof onChange !== 'function') throw new TypeError('onChange must be a function');
+    Object.assign(this, { store, now, onEnqueue, onChange });
+  }
+  #changed() { if (this.onChange) this.store.afterCommit(this.onChange); }
   enqueue(input) {
     object(input, 'event');
     const id = text(input.id, 'event ID', 256);
@@ -216,6 +220,7 @@ export class CoordinationInbox {
       const record = { ...facts, version, sequence, needsModel, status: needsModel || facts.kind==='operator' && facts.references?.management ? 'pending' : 'recorded', createdAt: this.now(), generation: 0, attempts: 0, cycleAttempts: 0, receipts: [], history: [] };
       this.onEnqueue?.(record);
       this.store.setMeta(PREFIX + id, record);
+      if (record.status === 'pending') this.#changed();
       return record;
     });
   }
@@ -252,7 +257,7 @@ export class CoordinationInbox {
         deadlineAt: null, nextAt: null, attemptActive: false, updatedAt: this.now(),
         history: [...(event.history ?? []), { at: this.now(), kind: 'manual-retry', failureKind: event.failureKind ?? null, error: event.error ?? null }] };
       delete next.error; delete next.failureKind;
-      this.store.setMeta(PREFIX + id, next); return next;
+      this.store.setMeta(PREFIX + id, next); this.#changed(); return next;
     });
   }
   /** No remote effects here: applyAction must enqueue in the existing Outbox/Engine. */
@@ -287,7 +292,9 @@ export class CoordinationInbox {
       const next = { ...previous, status: again ? 'pending' : unsupported ? 'unsupported' : 'failed', attempts, attemptActive: false,
         nextAt: again ? nextAt : null, failureKind: unsupported ? 'unsupported' : failureKind, error: text(reason, 'failure reason', 4000), updatedAt: now,
         history: [...(previous.history ?? []), { at: now, kind: 'failure', failureKind, attempt: attempts, nextAt: again ? nextAt : null }] };
-      this.store.setMeta(PREFIX + id, next); return next;
+      this.store.setMeta(PREFIX + id, next);
+      if (again) this.#changed();
+      return next;
     });
   }
 }

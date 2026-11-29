@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0-alpha.20 — 2026-11-29
+
+- Give Codex app-server session start/resume a separate validated 120-second startup timeout; preserve the 30-second ordinary RPC timeout and the total execution cap.
+- Wake the shared, driver-independent scheduler after committed ingress, effect/coordination/control changes and released capacity. Coalesce local hints and use a 2-second default fallback for external writers and deadlines; explicit polling intervals remain supported.
+- Skip empty/future effect claim transactions and worker reservations, filter active/open/literal-prefix reads in SQLite, and retain full priority ordering, generation checks, conservative owner recovery and transaction fencing.
+- Reconcile dirty operator attention with bounded retry and periodic full compensation; explicit notification flush retains full reconciliation. Preserve durable delivery receipts, stop/restart isolation and pause behavior.
+- Add isolated regression coverage for transaction callbacks, concurrent claims, event-driven lanes, notification retries and loop lifecycle. These changes introduce no Collector business dependency and do not alter consumer batch cadence.
+
 ## 0.15.0-alpha.19 — 2026-11-28
 
 - Reserve each Feishu App for one project in the per-user machine registry, including legacy registered configurations and concurrent claims; reject cross-project configuration and service startup before opening a competing channel.

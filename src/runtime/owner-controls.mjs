@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 export const ONLINE_SETTING_METHODS = Object.freeze(['configureScheduler', 'configureRecovery', 'configureRepositorySource']);
 export const OWNER_CONTROL_METHODS = Object.freeze(['jobControl', 'controlNativePreview', 'verifyTicket', 'deliverTicket', 'runPRReview', 'adoptChild', 'recoverChildAdoption', 'replaceSession', 'linkGitHubPullRequest', ...ONLINE_SETTING_METHODS]);
 const PREFIX = 'owner-control:';
+const PENDING = `key >= 'owner-control:' AND key < 'owner-control;' AND json_extract(data, '$.status') = 'queued'
+  AND json_extract(data, '$.owner.loopToken') = ? AND json_extract(data, '$.owner.leaseToken') = ?`;
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const id = value => typeof value === 'string' && /^[A-Za-z\d._:-]{1,200}$/.test(value);
 const object = value => value && typeof value === 'object' && !Array.isArray(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -53,7 +55,10 @@ export function normalizeOwnerControl({ method, args } = {}) {
 
 /** Local operator requests, tied to one loop incarnation. No automatic replay after owner loss. */
 export class OwnerControls {
-  constructor(store, { owner, binding, now = () => new Date().toISOString() }) { Object.assign(this,{store,owner,binding,now}); }
+  constructor(store, { owner, binding, now = () => new Date().toISOString(), onChange }) {
+    if (onChange !== undefined && typeof onChange !== 'function') throw new TypeError('onChange must be a function');
+    Object.assign(this,{store,owner,binding,now,onChange});
+  }
   enqueue(input) {
     fields(input,['requestId','method','args']);
     if (!id(input.requestId)) fail('CONTROL_INVALID','A bounded stable requestId is required');
@@ -68,7 +73,9 @@ export class OwnerControls {
       if(this.store.listMeta(PREFIX).filter(row=>row.value.owner.loopToken===owner.loopToken&&['queued','running'].includes(row.value.status)).length>=128)fail('CONTROL_QUEUE_FULL','Inspect pending controls before adding more requests');
       const binding=this.binding(request.method,request.args);
       const value={operationId:key.slice(PREFIX.length),requestId:input.requestId,...request,digest,binding,owner,status:'queued',createdAt:this.now()};
-      this.store.setMeta(key,value);return this.view(value);
+      this.store.setMeta(key,value);
+      if(this.onChange)this.store.afterCommit(this.onChange);
+      return this.view(value);
     });
   }
   view(value) {
@@ -79,16 +86,24 @@ export class OwnerControls {
   }
   get(operationId) { if(!/^[a-f\d]{64}$/.test(operationId??''))fail('CONTROL_INVALID','Invalid control operation ID');const value=this.store.getMeta(PREFIX+operationId);return value?this.view(value):null; }
   list({limit=50}={}) { if(!Number.isSafeInteger(limit)||limit<1||limit>200)fail('CONTROL_INVALID','Control list limit must be 1 to 200');return this.store.listMeta(PREFIX).map(row=>this.view(row.value)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,limit); }
+  /** Advisory read only; drain rechecks the owner and target under the write lock. */
+  hasPending(owner) {
+    if(!owner)return false;
+    return Boolean(this.store.db.prepare(`SELECT 1 FROM kv WHERE ${PENDING} LIMIT 1`).get(owner.loopToken??null,owner.leaseToken??null));
+  }
+  pending(owner) {
+    if(!owner)return [];
+    return this.store.db.prepare(`SELECT key, data FROM kv WHERE ${PENDING} ORDER BY rowid`).all(owner.loopToken??null,owner.leaseToken??null)
+      .map(row=>({key:row.key,value:JSON.parse(row.data)}));
+  }
   async drain(owner, execute, { canExecute = () => true, canClaim = () => true } = {}) {
-    for(const row of this.store.listMeta(PREFIX)) {
+    for(const row of this.pending(owner)) {
       if(!canExecute())return;
-      const value=row.value;
-      if(value.status!=='queued'||value.owner.loopToken!==owner.loopToken||value.owner.leaseToken!==owner.leaseToken)continue;
       let claimed;
       this.store.atomic(()=>{
         const current=this.owner(), saved=this.store.getMeta(row.key);
-        if(!canExecute()||!current||current.loopToken!==owner.loopToken||current.leaseToken!==owner.leaseToken||saved.status!=='queued'||!canClaim(value.method,value.args))return;
-        try {if(JSON.stringify(this.binding(value.method,value.args))!==JSON.stringify(value.binding))fail('CONTROL_TARGET_CHANGED','Ticket/session/settings changed after the request; inspect before submitting another request');}
+        if(!canExecute()||!current||current.loopToken!==owner.loopToken||current.leaseToken!==owner.leaseToken||saved?.status!=='queued'||saved.owner?.loopToken!==owner.loopToken||saved.owner?.leaseToken!==owner.leaseToken||!canClaim(saved.method,saved.args))return;
+        try {if(JSON.stringify(this.binding(saved.method,saved.args))!==JSON.stringify(saved.binding))fail('CONTROL_TARGET_CHANGED','Ticket/session/settings changed after the request; inspect before submitting another request');}
         catch(error){this.store.setMeta(row.key,{...saved,status:'failed',completedAt:this.now(),error:{code:error.code??'CONTROL_PRECONDITION',message:String(error.message).slice(0,1000)}});return;}
         claimed={...saved,status:'running',startedAt:this.now(),claim:randomUUID()};this.store.setMeta(row.key,claimed);
       });

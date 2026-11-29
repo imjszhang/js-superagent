@@ -661,6 +661,7 @@ export declare class ProjectRuntime {
   resume(): ReturnType<ProjectRuntime["status"]>;
   status(): { running: boolean; active: boolean; paused: boolean; pause: { paused: boolean; reason?: string; at: string } | null; ingressActive: boolean; lastError: string | null; effects: Array<Record<string, unknown>>; machine: RuntimeMachineStatus };
   /** Start local serial scheduling with an injected or configured driver. */
+  /** Commit-driven passes with a fallback interval (default 2000 ms, minimum 10 ms). */
   start(options?: { intervalMs?: number }): this;
   /** Stop scheduling, abort active work and wait for the driver to settle. */
   stop(): Promise<void>;

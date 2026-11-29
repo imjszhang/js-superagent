@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { Store } from '../src/store.mjs';
 import { Effects, Later } from '../src/effects.mjs';
 import { Outbox } from '../src/outbox.mjs';
+import { runtimeOwner } from '../src/runtime-owner.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'superagent-effects-'));
@@ -111,4 +112,182 @@ test('outbox receipts are atomic, idempotent, withdrawable and local-only', asyn
   await effects.runNext({ reply: (payload, id) => outbox.deliver(payload, id) });
   assert.equal(outbox.status('remote'), 'pending');
   assert.equal(effects.list()[0].attempts, 0);
+});
+
+test('empty, future, ineligible and unverifiable claimed queues do not open write transactions', async t => {
+  const [store] = fixture(t), effects = new Effects(store, { now: () => 100 });
+  const atomic = store.atomic.bind(store);
+  let writes = 0;
+  store.atomic = fn => { writes++; return atomic(fn); };
+  const handlers = { work: () => assert.fail('nothing is eligible') };
+  assert.equal(effects.hasRunnable(handlers), false);
+  assert.deepEqual(effects.ready(handlers), []);
+  assert.equal(effects.recover(), 0);
+  assert.equal(await effects.runNext(handlers), false);
+  assert.equal(writes, 0);
+
+  effects.enqueue('work', 'future', {});
+  effects.enqueue('another-lane', 'other', {});
+  effects.enqueue('work', 'unknown', {});
+  effects.enqueue('work', 'live', {});
+  store.db.prepare('UPDATE effects SET due = 101 WHERE key = ?').run('future');
+  store.db.prepare('UPDATE effects SET token = ?, owner = ? WHERE key = ?').run('unknown-token', JSON.stringify({ pid: 1, unknown: true }), 'unknown');
+  store.db.prepare('UPDATE effects SET token = ?, owner = ? WHERE key = ?').run('live-token', JSON.stringify(runtimeOwner()), 'live');
+  writes = 0;
+  assert.equal(effects.hasRunnable(handlers), false);
+  assert.deepEqual(effects.ready(handlers), []);
+  assert.equal(await effects.runNext(handlers), false);
+  assert.equal(effects.recover(), 0);
+  assert.equal(writes, 0);
+});
+
+test('ready filtering retains the full priority set and accepts only callable own handlers', async t => {
+  const [store] = fixture(t), effects = new Effects(store);
+  store.atomic(() => {
+    for (let i = 0; i < 40; i++) effects.enqueue('work', `item-${i}`, { priority: i });
+    effects.enqueue("quoted'kind", 'quoted', {});
+    effects.enqueue('inherited', 'not-owned', {});
+    effects.enqueue('disabled', 'not-callable', {});
+  });
+  const calls = [];
+  const handlers = Object.assign(Object.create({ inherited: () => assert.fail('inherited handler') }), { disabled: true });
+  Object.defineProperty(handlers, 'work', { value: payload => { calls.push(payload.priority); }, enumerable: false });
+  handlers["quoted'kind"] = () => { calls.push('quoted'); };
+  assert.equal(effects.ready(handlers).length, 41);
+  assert.equal(await effects.runNext(handlers, { compare: (a, b) => (b.payload.priority ?? -1) - (a.payload.priority ?? -1) }), true);
+  assert.deepEqual(calls, [39], 'a high-priority row beyond any small candidate window must be selected');
+  assert.equal(await effects.runNext({ "quoted'kind": handlers["quoted'kind"] }), true);
+  assert.deepEqual(calls, [39, 'quoted']);
+  assert.equal(effects.pending('inherited'), true);
+  assert.equal(effects.pending('disabled'), true);
+});
+
+test('read-only readiness does not authorize work cancelled before the claim transaction', async t => {
+  const [store, other] = fixture(t), effects = new Effects(store), concurrent = new Effects(other);
+  effects.enqueue('work', 'a', {});
+  const atomic = store.atomic.bind(store);
+  let crossed = false;
+  store.atomic = fn => {
+    if (!crossed) { crossed = true; concurrent.cancel('work', 'a'); }
+    return atomic(fn);
+  };
+  assert.equal(await effects.runNext({ work: () => assert.fail('cancelled before claim') }), false);
+  assert.equal(crossed, true);
+  assert.deepEqual(effects.list(), []);
+});
+
+test('runNext recovers a queue containing only dead claims before checking readiness', async t => {
+  const [store] = fixture(t), effects = new Effects(store, { now: () => 123 });
+  const owner = { ...runtimeOwner(), bootSessionId: '11111111-1111-4111-8111-111111111111' };
+  effects.enqueue('work', 'dead', { value: 'retained' });
+  store.db.prepare('UPDATE effects SET token = ?, owner = ?, due = ?').run('old-claim', JSON.stringify(owner), 999);
+  assert.equal(effects.hasRunnable({ work() {} }), false);
+  let calls = 0;
+  assert.equal(await effects.runNext({ work(payload) { calls++; assert.equal(payload.value, 'retained'); } }), true);
+  assert.equal(calls, 1);
+  assert.equal(effects.list().length, 0);
+});
+
+test('recovery rechecks the current owner under the writer lock', t => {
+  const [store, other] = fixture(t), effects = new Effects(store);
+  const dead = { ...runtimeOwner(), bootSessionId: '11111111-1111-4111-8111-111111111111' };
+  effects.enqueue('work', 'a', {});
+  store.db.prepare('UPDATE effects SET token = ?, owner = ?').run('claim', JSON.stringify(dead));
+  const atomic = store.atomic.bind(store);
+  let crossed = false;
+  store.atomic = fn => {
+    if (!crossed) {
+      crossed = true;
+      other.atomic(() => other.db.prepare('UPDATE effects SET owner = ?').run(JSON.stringify(runtimeOwner())));
+    }
+    return atomic(fn);
+  };
+  assert.equal(effects.recover(), 0);
+  assert.equal(crossed, true);
+  assert.equal(effects.list()[0].token, 'claim');
+});
+
+test('effect change notifications see only committed state and rollback discards them', t => {
+  const [store, other] = fixture(t), observations = [];
+  const effects = new Effects(store, { onChange: () => {
+    assert.equal(store.inTransaction, false);
+    observations.push(new Effects(other).list().map(row => row.key));
+  } });
+  assert.throws(() => store.atomic(() => {
+    effects.enqueue('work', 'rolled-back', {});
+    assert.equal(observations.length, 0);
+    throw new Error('abort');
+  }), /abort/);
+  assert.deepEqual(observations, []);
+  store.atomic(() => {
+    store.atomic(() => effects.enqueue('work', 'committed', {}));
+    assert.throws(() => store.atomic(() => {
+      effects.enqueue('work', 'inner-rollback', {});
+      throw new Error('inner abort');
+    }), /inner abort/);
+    assert.deepEqual(observations, []);
+  });
+  assert.deepEqual(observations, [['committed']]);
+  effects.cancel('work', 'absent');
+  assert.equal(observations.length, 1);
+  effects.cancel('work', 'committed');
+  assert.deepEqual(observations, [['committed'], []]);
+  effects.cancel('work', 'committed');
+  assert.equal(observations.length, 2);
+});
+
+test('execution and recovery notify changes without spinning deferred work or empty completion', async t => {
+  const [store] = fixture(t);
+  let wakes = 0, time = 0;
+  const effects = new Effects(store, { now: () => time, retryMs: 10, onChange: () => { wakes++; assert.equal(store.inTransaction, false); } });
+  effects.enqueue('work', 'a', {});
+  assert.equal(wakes, 1);
+  assert.equal(await effects.runNext({ work: () => { throw new Later('not yet'); } }), true);
+  assert.equal(wakes, 2);
+  assert.equal(effects.list()[0].attempts, 0);
+  assert.equal(await effects.runNext({ work: () => assert.fail('backoff must hold') }), false);
+  assert.equal(wakes, 2);
+  time = 10;
+  assert.equal(await effects.runNext({ work() {} }), true);
+  assert.equal(wakes, 3);
+  assert.equal(await effects.runNext({ work() {} }), false);
+  assert.equal(wakes, 3);
+
+  effects.enqueue('work', 'dead', {});
+  store.db.prepare('UPDATE effects SET token = ?, owner = ?').run('claim', JSON.stringify({ ...runtimeOwner(), bootSessionId: '11111111-1111-4111-8111-111111111111' }));
+  assert.equal(effects.recover(), 1);
+  assert.equal(wakes, 5);
+  assert.equal(effects.recover(), 0);
+  assert.equal(wakes, 5);
+});
+
+test('repeat cancellation is quiet and dead cancelled claims are deleted before dispatch', async t => {
+  const [store] = fixture(t), gate = deferred();
+  let wakes = 0;
+  const effects = new Effects(store, { onChange: () => { wakes++; } });
+  effects.enqueue('work', 'active', {});
+  const active = effects.runNext({ work: () => gate.promise });
+  try {
+    assert.equal(wakes, 1, 'claiming does not schedule redundant passes');
+    effects.cancel('work', 'active');
+    const generation = effects.list()[0].generation;
+    assert.equal(wakes, 2);
+    effects.cancel('work', 'active');
+    assert.equal(wakes, 2);
+    assert.equal(effects.list()[0].generation, generation);
+  } finally { gate.resolve(); await active; }
+  assert.equal(wakes, 3);
+  assert.deepEqual(effects.list(), []);
+
+  effects.enqueue('work', 'dead-cancelled', {});
+  store.db.prepare('UPDATE effects SET token = ?, owner = ?, cancelled = 1').run('claim', JSON.stringify({ ...runtimeOwner(), bootSessionId: '11111111-1111-4111-8111-111111111111' }));
+  assert.equal(await effects.runNext({ work: () => assert.fail('cancelled work must never run') }), false);
+  assert.equal(wakes, 5);
+  assert.deepEqual(effects.list(), []);
+
+  effects.enqueue('work', 'unclaimed-cancelled', {});
+  store.db.prepare('UPDATE effects SET cancelled = 1').run();
+  effects.cancel('work', 'unclaimed-cancelled');
+  assert.deepEqual(effects.list(), []);
+  assert.equal(wakes, 7);
 });
