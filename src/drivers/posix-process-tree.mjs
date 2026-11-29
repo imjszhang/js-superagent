@@ -24,29 +24,42 @@ export function parseProcessSnapshot(text) {
 // Dependencies are injectable for PID reuse/unknown tests without signalling real PIDs.
 export class PosixProcessTree {
   constructor(pid, { snapshot, onSnapshot, read = readSnapshot, kill = process.kill.bind(process), now = () => performance.now(), sleep = pause } = {}) {
-    this.pid = pid; this.onSnapshot = onSnapshot; this.descendants = new Map(); this.groups = new Map(); this.closedGroups = new Set(); this.rootBirth = null;
+    this.pid = pid; this.onSnapshot = onSnapshot; this.descendants = new Map(); this.groups = new Map(); this.closedGroups = new Map(); this.rootBirth = null;
+    this.sequence = 0; this.importedSequence = -1; this.importRevision = 0;
     this.sealed = !pid; this.bound = !pid; this.fresh = false; this.read = read; this.kill = kill; this.now = now; this.sleep = sleep;
     if (snapshot) this.importSnapshot(snapshot);
   }
   exportSnapshot() {
-    return { version: 1, pid: this.pid, rootBirth: this.rootBirth, sealed: this.sealed,
-      descendants: [...this.descendants], groups: [...this.groups], closedGroups: [...this.closedGroups] };
+    return { version: 2, sequence: this.sequence, pid: this.pid, rootBirth: this.rootBirth, sealed: this.sealed,
+      descendants: [...this.descendants], groups: [...this.groups], closedGroups: [...this.closedGroups].flatMap(([pid, births]) => [...births].map(birth => [pid, birth])) };
   }
   importSnapshot(value) {
-    if (this.stopping) return;
-    if (!value || value.version !== 1 || value.pid !== this.pid || typeof value.sealed !== 'boolean' ||
+    if (!value || value.version !== 2 || !Number.isSafeInteger(value.sequence) || value.sequence < 0 || value.pid !== this.pid || typeof value.sealed !== 'boolean' ||
       !(typeof value.rootBirth === 'string' && Number.isFinite(Date.parse(value.rootBirth)) || value.rootBirth === null && value.sealed) ||
-      !Array.isArray(value.descendants) || !Array.isArray(value.groups) || !Array.isArray(value.closedGroups) || value.closedGroups.some(pid => !Number.isSafeInteger(pid) || pid <= 1)) throw new Error('Invalid process ownership snapshot');
-    const entries = [...value.descendants, ...value.groups];
+      !Array.isArray(value.descendants) || !Array.isArray(value.groups) || !Array.isArray(value.closedGroups)) throw new Error('Invalid process ownership snapshot');
+    const entries = [...value.descendants, ...value.groups, ...value.closedGroups];
     if (entries.some(entry => !Array.isArray(entry) || entry.length !== 2 || !Number.isSafeInteger(entry[0]) || entry[0] <= 1 || entry[0] === process.pid || typeof entry[1] !== 'string' || !Number.isFinite(Date.parse(entry[1])))) throw new Error('Invalid tracked process identity');
     if (this.bound && this.rootBirth !== value.rootBirth) throw new Error('Process root identity changed');
+    // This private IPC channel has one owner. A later owner observation may
+    // authorize a new descendant using the same PID, but an older frame cannot.
+    if (value.sequence <= this.importedSequence) return;
+    this.importedSequence = value.sequence; this.importRevision++;
     this.bound = true; this.rootBirth = value.rootBirth; this.sealed ||= value.sealed;
-    for (const pid of value.closedGroups) { this.closedGroups.add(pid); this.groups.delete(pid); }
+    for (const [pid, birth] of value.closedGroups) {
+      this.#retireGroup(pid, birth);
+      if (this.groups.get(pid) === birth) this.groups.delete(pid);
+    }
     // Merge previously observed descendants: a later fresh scan prunes dead ones.
-    for (const [pid, birth] of value.descendants) if (!(this.sealed && pid === this.pid) && !this.descendants.has(pid)) this.descendants.set(pid, birth);
-    for (const [pid, birth] of value.groups) if (!this.closedGroups.has(pid) && !(this.sealed && pid === this.pid) && !this.groups.has(pid)) this.groups.set(pid, birth);
+    for (const [pid, birth] of value.descendants) if (!(pid === this.pid && (this.sealed || birth !== this.rootBirth))) this.descendants.set(pid, birth);
+    for (const [pid, birth] of value.groups) if (!this.#groupRetired(pid, birth) && !(pid === this.pid && (this.sealed || birth !== this.rootBirth))) this.groups.set(pid, birth);
     this.fresh = false;
   }
+  #retireGroup(pid, birth) {
+    if (birth === null) return; // An unbound, sealed root never authorized a group.
+    if (!this.closedGroups.has(pid)) this.closedGroups.set(pid, new Set());
+    this.closedGroups.get(pid).add(birth);
+  }
+  #groupRetired(pid, birth) { return this.closedGroups.get(pid)?.has(birth) ?? false; }
   scan() {
     if (this.scanning) return this.scanning;
     this.scanning = this.#scan().finally(() => { this.scanning = undefined; });
@@ -61,7 +74,11 @@ export class PosixProcessTree {
     this.fresh = false;
     if (!this.pid) { this.fresh = true; return true; }
     try {
+      const importedAtStart = this.importRevision;
       const rows = parseProcessSnapshot(await this.read());
+      // A snapshot already in flight cannot disprove identities received later.
+      // Preserve the newer transfer and obtain another OS observation instead.
+      if (this.importRevision !== importedAtStart) return false;
       const active = new Map(rows.filter(row => !row.state.startsWith('Z')).map(row => [row.pid, row]));
       const root = active.get(this.pid);
       if (!this.bound) {
@@ -78,24 +95,24 @@ export class PosixProcessTree {
       const tracked = new Map([...this.descendants].filter(([pid, birth]) => active.get(pid)?.birth === birth));
       const groups = new Map(this.groups);
       if (!this.sealed && root?.birth === this.rootBirth) { tracked.set(this.pid, this.rootBirth); groups.set(this.pid, this.rootBirth); }
-      if (root && root.birth !== this.rootBirth) { this.sealed = true; groups.delete(this.pid); this.closedGroups.add(this.pid); }
+      if (root && root.birth !== this.rootBirth) { this.sealed = true; groups.delete(this.pid); this.#retireGroup(this.pid, this.rootBirth); }
       for (const [pgid, birth] of groups) {
-        if (active.has(pgid) && active.get(pgid).birth !== birth || !rows.some(row => row.pgid === pgid && !row.state.startsWith('Z'))) { groups.delete(pgid); this.closedGroups.add(pgid); }
+        if (active.has(pgid) && active.get(pgid).birth !== birth || !rows.some(row => row.pgid === pgid && !row.state.startsWith('Z'))) { groups.delete(pgid); this.#retireGroup(pgid, birth); }
       }
       let changed;
       do {
         changed = false;
         for (const row of active.values()) {
-          if (row.pid === process.pid) continue;
+          if (row.pid === process.pid || row.pid === this.pid && (this.sealed || row.birth !== this.rootBirth)) continue;
           if (!tracked.has(row.pid) && (tracked.has(row.ppid) || groups.has(row.pgid))) {
             tracked.set(row.pid, row.birth); changed = true;
           }
-          if (tracked.has(row.pid) && row.pgid === row.pid && !this.closedGroups.has(row.pid) && !groups.has(row.pid)) { groups.set(row.pid, row.birth); changed = true; }
+          if (tracked.has(row.pid) && row.pgid === row.pid && !this.#groupRetired(row.pid, row.birth) && !groups.has(row.pid)) { groups.set(row.pid, row.birth); changed = true; }
         }
       } while (changed);
       // Once a root/group is completely gone, numeric reuse cannot revive it.
       if (!tracked.size && !groups.size) this.sealed = true;
-      this.descendants = tracked; this.groups = groups; this.fresh = true;
+      this.descendants = tracked; this.groups = groups; this.fresh = true; this.sequence++;
       try { this.onSnapshot?.(this.exportSnapshot()); } catch { /* An unavailable observer cannot invalidate the OS snapshot. */ }
       return true;
     } catch { return false; }

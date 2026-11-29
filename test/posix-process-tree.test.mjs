@@ -95,3 +95,65 @@ test('an initially missing root with an unverified group cannot be adopted later
   assert.equal(await f.tree.scan(), false); assert.equal(f.tree.signal('SIGKILL'), false);
   f.set(unrelated); assert.equal(await f.tree.scan(), true); assert.equal(f.tree.sealed, true);
 });
+
+test('new owner observations transfer reused descendant PIDs and their new groups without reviving old identities', async () => {
+  const owner = fixture(`${row(900101, 1)}\n${row(900102, 900101)}`);
+  await owner.tree.scan(); const old = owner.tree.exportSnapshot();
+  owner.set(`${row(900101, 1)}\n${row(900102, 900101, 900102, later)}`);
+  await owner.tree.scan(); const current = owner.tree.exportSnapshot();
+  assert.equal(owner.tree.groups.get(900102), later, 'new group requires a freshly observed owned descendant');
+  // Both original root and the new group leader now exited. A new member of
+  // that transferred group remains; it was never separately sent over IPC.
+  let rows = row(900103, 1, 900102, later); const signals = [];
+  const parent = new PosixProcessTree(900101, { snapshot: old, read: async () => rows,
+    kill: (pid, signal) => { signals.push([pid, signal]); rows = unrelated; }, sleep: async () => {} });
+  parent.importSnapshot(current); parent.importSnapshot(old);
+  assert.equal(parent.descendants.get(900102), later, 'out-of-order IPC cannot replace the new identity');
+  assert.equal(parent.groups.get(900102), later);
+  assert.ok(parent.closedGroups.get(900102).has(birth));
+  await parent.stop(0);
+  assert.deepEqual(signals, [[900103, 'SIGKILL']]);
+});
+
+test('retired groups stay closed when an unrelated process reuses their numeric PID', async () => {
+  const owner = fixture(`${row(900101, 1)}\n${row(900102, 900101)}`);
+  await owner.tree.scan(); owner.set(row(900101, 1)); await owner.tree.scan();
+  owner.set(`${row(900101, 1)}\n${row(900102, 1, 900102, later)}\n${row(900103, 900102, 900102, later)}`);
+  await owner.tree.scan(); owner.tree.signal('SIGTERM');
+  assert.deepEqual(owner.signals, [[900101, 'SIGTERM']]);
+  assert.equal(owner.tree.groups.has(900102), false);
+});
+
+test('an in-flight scan cannot erase newer transferred ownership, including during fallback cleanup', async () => {
+  for (const duringStop of [false, true]) {
+    const owner = fixture(row(900101, 1)); await owner.tree.scan();
+    let release, rows = row(900102, 1), calls = 0; const signals = [];
+    const parent = new PosixProcessTree(900101, { snapshot: owner.tree.exportSnapshot(),
+      read: () => ++calls === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve(rows),
+      kill: (pid, signal) => { signals.push([pid, signal]); rows = unrelated; }, sleep: async () => {} });
+    const pending = duringStop ? parent.stop(0) : parent.scan();
+    owner.set(`${row(900101, 1)}\n${row(900102, 900101)}`); await owner.tree.scan();
+    parent.importSnapshot(owner.tree.exportSnapshot()); release(row(900101, 1));
+    if (!duringStop) {
+      assert.equal(await pending, false, 'older OS snapshot becomes unknown');
+      assert.equal(parent.descendants.get(900102), birth);
+      await parent.stop(0);
+    } else await pending;
+    assert.deepEqual(signals, [[900102, 'SIGKILL']]);
+    assert.equal(calls, 3);
+  }
+});
+
+test('a sealed root PID cannot be reacquired through a still-owned descendant', async () => {
+  const f = fixture(`${row(900101, 1)}\n${row(900102, 900101)}`); await f.tree.scan();
+  f.set(`${row(900101, 900102, 900101, later)}\n${row(900102, 1)}`);
+  await f.tree.scan(); f.tree.signal('SIGTERM');
+  assert.deepEqual(f.signals, [[900102, 'SIGTERM']]);
+});
+
+test('an unbound sealed root remains transferable after numeric PID reuse', async () => {
+  const f = fixture(unrelated); await f.tree.scan();
+  f.set(row(900101, 1, 900101, later)); await f.tree.scan();
+  const parent = new PosixProcessTree(900101, { snapshot: f.tree.exportSnapshot() });
+  assert.equal(parent.rootBirth, null); assert.equal(parent.sealed, true);
+});
