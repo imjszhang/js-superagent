@@ -8,7 +8,7 @@ import { DEFAULT_DRIVER, PROJECT_EXECUTION_DRIVERS, RETIRED_DRIVERS } from './ha
 import { assertStateMigrated, ensureProjectStateDirectory, projectStateDirectory } from './state-paths.mjs';
 
 const workspaceKeys = ['mode', 'baseRef', 'exclude'];
-const executionKeys = ['driver', 'executable', 'model', 'timeoutMs', 'killGraceMs'];
+const executionKeys = ['driver', 'executable', 'model', 'timeoutMs', 'startupTimeoutMs', 'killGraceMs'];
 const githubKeys = ['repository', 'allowedActors', 'issues', 'command', 'executable', 'pollIntervalMs', 'ci', 'app', 'account', 'webhook'];
 const feishuKeys = ['enabled', 'appId', 'appSecretEnv', 'appSecretPath', 'botOpenId', 'tenantKey', 'chats', 'operator'];
 const MAX_CONFIG_BYTES = 64 * 1024;
@@ -22,8 +22,8 @@ function text(value, label) {
   if (typeof value !== 'string' || !value.trim() || /[\0\r\n]/.test(value)) throw new Error(`${label} must be a non-empty single-line string`);
   return value;
 }
-function integer(value, label, max) {
-  if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new Error(`${label} must be an integer between 1 and ${max}`);
+function integer(value, label, max, min = 1) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${label} must be an integer between ${min} and ${max}`);
   return value;
 }
 function workspace(value, partial = false) {
@@ -61,6 +61,7 @@ function execution(value, partial = false) {
   if (value.executable !== undefined) result.executable = text(value.executable, 'execution.executable');
   if (value.model !== undefined) result.model = text(value.model, 'execution.model');
   if (value.timeoutMs !== undefined) result.timeoutMs = integer(value.timeoutMs, 'execution.timeoutMs', 86_400_000);
+  if (value.startupTimeoutMs !== undefined) result.startupTimeoutMs = integer(value.startupTimeoutMs, 'execution.startupTimeoutMs', 3_600_000, 100);
   if (value.killGraceMs !== undefined) result.killGraceMs = integer(value.killGraceMs, 'execution.killGraceMs', 30_000);
   return result;
 }

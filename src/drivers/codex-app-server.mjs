@@ -90,13 +90,14 @@ function prompt(input, catalog, hasAgentTools, contextPack) {
 /** Worker and coordinator share the native transport, ownership and session lifecycle. */
 export function createCodexAppServerDriver(options = {}) { return createRoleDriver(options, 'worker'); }
 export function createCodexAppServerAssessmentDriver(options = {}) { return createRoleDriver(options, 'coordinator'); }
-function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, timeoutMs = 600_000, killGraceMs = 1000, onEvent, enableManagedJobs = false, enableAgentTools = false, contextLimits: contextOptions } = {}, role) {
+function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, timeoutMs = 600_000, startupTimeoutMs = 120_000, killGraceMs = 1000, onEvent, enableManagedJobs = false, enableAgentTools = false, contextLimits: contextOptions } = {}, role) {
   const coordinator = role === 'coordinator', namespace = coordinator ? 'codex-app-server-assessor' : 'codex-app-server';
   if (coordinator && (enableManagedJobs || enableAgentTools)) throw new Error('Coordinator cannot enable execution tools');
   const contextBudget = validateContextLimits(contextOptions);
   nonempty(executable, 'executable'); if (model !== undefined) nonempty(model, 'model');
   if (rolePrompt !== undefined) { nonempty(rolePrompt, 'prompt'); if (rolePrompt.length > 32_000) throw new Error('prompt must be at most 32000 characters'); }
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 86_400_000) throw new Error('Invalid app-server timeoutMs');
+  if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs < 100 || startupTimeoutMs > 3_600_000) throw new Error('Invalid app-server startupTimeoutMs');
   if (!Number.isSafeInteger(killGraceMs) || killGraceMs < 1 || killGraceMs > 30_000) throw new Error('Invalid app-server killGraceMs');
   if (onEvent !== undefined && typeof onEvent !== 'function') throw new Error('onEvent must be a function');
   if (typeof enableAgentTools !== 'boolean') throw new Error('enableAgentTools must be boolean');
@@ -188,7 +189,10 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
       const rpc = (method, params) => new Promise((resolve, reject) => {
         if (failure) { reject(failure); return; }
         const id = ++next;
-        const requestTimer = setTimeout(() => { requests.delete(id); reject(new Error(`App-server request timed out: ${method}`)); }, Math.min(timeoutMs, 30_000));
+        // Native session creation/resumption may include model prewarming. Keep
+        // that budget separate from ordinary RPCs and within the overall turn.
+        const requestTimeoutMs = Math.min(timeoutMs, ['thread/start', 'thread/resume'].includes(method) ? startupTimeoutMs : 30_000);
+        const requestTimer = setTimeout(() => { requests.delete(id); reject(new Error(`App-server request timed out: ${method}`)); }, requestTimeoutMs);
         requests.set(id, { method, resolve, reject, timer: requestTimer });
         try { send({ id, method, params }); } catch (cause) { clearTimeout(requestTimer); requests.delete(id); reject(cause); }
       });

@@ -16,7 +16,7 @@ test('configuration persists execution and workspace options with canonical proj
   const { root, file } = fixture(t);
   const config = initializeProjectConfig(root, {
     workspace: { mode: 'auto', exclude: ['cache/', 'cache', 'scratch/output'] },
-    execution: { driver: 'codex-app-server', executable: './tools/codex', model: 'model-A', timeoutMs: 5000, killGraceMs: 50 },
+    execution: { driver: 'codex-app-server', executable: './tools/codex', model: 'model-A', timeoutMs: 5000, startupTimeoutMs: 2000, killGraceMs: 50 },
   });
   assert.equal(config.schemaVersion, 2);
   assert.equal(config.workspace.mode, 'auto');
@@ -32,6 +32,7 @@ test('configuration persists execution and workspace options with canonical proj
   assert.equal(changed.projectId, config.projectId);
   assert.equal(changed.execution.model, 'model-B');
   assert.equal(changed.execution.timeoutMs, 5000);
+  assert.equal(changed.execution.startupTimeoutMs, 2000);
   assert.equal(changed.workspace.mode, 'copy');
   assert.deepEqual(readdirSync(stateDir(root)), ['config.json']);
 });
@@ -58,6 +59,7 @@ test('validation rejects unsupported options and malformed values before creatin
     { execution: { driver: 'codex' } }, { execution: { driver: 'dsh-headless' } },
     { execution: { driver: 'codex-app-server', env: {} } }, { execution: { model: '' } },
     { execution: { executable: 'cmd\nnext' } }, { execution: { timeoutMs: 86_400_001 } },
+    ...[99, 3_600_001, 123.5, '120000', null].map(startupTimeoutMs => ({ execution: { startupTimeoutMs } })),
     { execution: { killGraceMs: 0 } }, { workspace: { mode: 'unknown' } },
     { workspace: { mode: 'copy', exclude: ['../secret'] } }, { workspace: { exclude: ['/outside'] } },
     { workspace: { exclude: ['node_modules/**'] } }, { workspace: { exclude: ['.'] } },

@@ -10,7 +10,7 @@ import { contextVersion } from '../src/runtime/worker-context.mjs';
 import { fakeCodexIsolationPrelude } from './helpers/codex-isolation-fixture.mjs';
 
 const sessionId = '019a3ade-2bd7-7001-a1a4-cdc82e4bf6ea';
-function setup(t, { finishDelay = 300, ack = 'submitted', start = '', raw = '', report = {}, configRead = '' } = {}) {
+function setup(t, { finishDelay = 300, ack = 'submitted', start = '', raw = '', report = {}, configRead = '', threadDelay = 0, resumeDelay = threadDelay, turnStartDelay = 0 } = {}) {
   const projectRoot = mkdtempSync(join(tmpdir(), 'superagent-app-server-'));
   t.after(() => rmSync(projectRoot, { recursive: true, force: true }));
   const executable = join(projectRoot, 'fake-codex');
@@ -30,12 +30,14 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(request.method==='initialized')return;
  appendFileSync(process.cwd()+'/calls.jsonl',line+'\\n');
  if(request.method==='initialize')send({id:request.id,result:{}});
- if(['thread/start','thread/resume'].includes(request.method))send({id:request.id,result:{thread:{id:threadId}}});
+ if(['thread/start','thread/resume'].includes(request.method))setTimeout(()=>send({id:request.id,result:{thread:{id:threadId}}}),request.method==='thread/start'?${threadDelay}:${resumeDelay});
  if(request.method==='turn/start'){
+  setTimeout(()=>{
   send({id:request.id,result:{turn:{id:turnId,status:'inProgress'}}});send({method:'turn/started',params:{threadId,turn:{id:turnId,status:'inProgress'}}});
   send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:'commentary',text:'Working on the files'}}});
   ${start}
   setTimeout(finish,${finishDelay});
+  },${turnStartDelay});
  }
  if(request.method==='turn/steer'){submitted.push(request.params.clientUserMessageId);send({id:request.id,result:{turnId}});send({method:'item/completed',params:{threadId,turnId,item:{type:'userMessage',clientId:request.params.clientUserMessageId}}});}
  if(request.method==='turn/interrupt'){send({id:request.id,result:{}});send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'interrupted',error:{message:'cancelled'}}}});}
@@ -52,6 +54,61 @@ async function until(predicate, timeoutMs = 4000) {
   while (!predicate()) { if (Date.now() > deadline) throw new Error('Condition timed out'); await new Promise(resolve => setTimeout(resolve, 10)); }
 }
 function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
+
+test('slow session startup and resume outlast ordinary RPCs without extending their deadline', { timeout: 60_000 }, async t => {
+  // Real subprocess delays exercise the old 30s cutoff without replacing timers
+  // or changing the production RPC budget for this test.
+  await Promise.all([
+    (async () => {
+      const f = setup(t, { finishDelay: 10, threadDelay: 31_000 });
+      const report = await f.driver({ timeoutMs: 45_000 }).run(f.input);
+      assert.equal(report.state, 'ready');
+      assert.equal(f.sessions.length, 1);
+      assert.ok(f.guardians.every(pid => !alive(pid)));
+    })(),
+    (async () => {
+      const f = setup(t, { finishDelay: 10, resumeDelay: 31_000 });
+      await f.driver().run(f.input);
+      const report = await f.driver({ timeoutMs: 45_000, startupTimeoutMs: 40_000 }).run({ ...f.input, runId: randomUUID(), session: f.sessions[0] });
+      assert.equal(report.state, 'ready');
+      assert.deepEqual(f.sessions[1], f.sessions[0]);
+      assert.ok(f.guardians.every(pid => !alive(pid)));
+    })(),
+    (async () => {
+      const f = setup(t, { turnStartDelay: 31_000 });
+      await assert.rejects(f.driver({ timeoutMs: 45_000, startupTimeoutMs: 40_000 }).run(f.input), /App-server request timed out: turn\/start/);
+      assert.equal(f.progress.length, 0);
+      assert.ok(f.guardians.every(pid => !alive(pid)));
+    })(),
+  ]);
+});
+
+test('session startup timeout, overall deadline and cancellation stop owned processes before a turn', async t => {
+  for (const method of ['thread/start', 'thread/resume']) {
+    const f = setup(t, { finishDelay: 10, threadDelay: method === 'thread/start' ? 5000 : 0, resumeDelay: 5000 });
+    if (method === 'thread/resume') await f.driver().run(f.input);
+    const input = { ...f.input, runId: randomUUID(), ...(method === 'thread/resume' ? { session: f.sessions[0] } : {}) };
+    const previousSessions = f.sessions.length;
+    await assert.rejects(f.driver({ startupTimeoutMs: 150 }).run(input), new RegExp(`App-server request timed out: ${method}`));
+    assert.equal(f.sessions.length, previousSessions, 'A timed-out session must not be checkpointed');
+    const calls = readFileSync(join(f.projectRoot, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(calls.filter(item => item.method === 'turn/start').length, previousSessions);
+    assert.ok(f.guardians.every(pid => !alive(pid)));
+  }
+  const overall = setup(t, { threadDelay: 5000 });
+  await assert.rejects(overall.driver({ timeoutMs: 750, startupTimeoutMs: 10_000 }).run(overall.input), /App-server execution timed out after 750ms/);
+  assert.equal(overall.sessions.length, 0);
+  assert.ok(overall.guardians.every(pid => !alive(pid)));
+
+  const cancelled = setup(t, { threadDelay: 5000 });
+  const running = cancelled.driver({ startupTimeoutMs: 10_000 }).run(cancelled.input);
+  const rejection = assert.rejects(running, /cancelled/);
+  await until(() => existsSync(join(cancelled.projectRoot, 'calls.jsonl')) && readFileSync(join(cancelled.projectRoot, 'calls.jsonl'), 'utf8').includes('thread/start'));
+  cancelled.controller.abort();
+  await rejection;
+  assert.equal(cancelled.sessions.length, 0);
+  assert.ok(cancelled.guardians.every(pid => !alive(pid)));
+});
 
 test('native turn steering is separate from model consumption and repeats are idempotent', async t => {
   const f = setup(t), driver = f.driver();

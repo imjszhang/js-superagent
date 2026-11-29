@@ -1,4 +1,11 @@
-import { createHarnessRegistry, createProjectAgent, createDshSdkDriver, createDshAssessor, createCursorAgentDriver, createCursorAssessor, type HarnessAdapter, type DshDriverOptions, type CursorDriverOptions } from 'js-superagent';
+import { createHarnessRegistry, createProjectAgent, createCodexAppServerDriver, createCodexAssessor, createDshSdkDriver, createDshAssessor, createCursorAgentDriver, createCursorAssessor, type HarnessAdapter, type DshDriverOptions, type CursorDriverOptions } from 'js-superagent';
+
+createCodexAppServerDriver({ timeoutMs: 300000, startupTimeoutMs: 120000 });
+createCodexAssessor({ timeoutMs: 240000, startupTimeoutMs: 120000 });
+// @ts-expect-error startup timeouts are numeric milliseconds
+createCodexAppServerDriver({ startupTimeoutMs: '120000' });
+// @ts-expect-error coordinator startup timeouts are numeric milliseconds
+createCodexAssessor({ startupTimeoutMs: '120000' });
 
 const cursor={apiKeyEnv:'CURSOR_WORKER_KEY'} satisfies CursorDriverOptions;
 createCursorAgentDriver(cursor);

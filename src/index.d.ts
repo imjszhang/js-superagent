@@ -347,7 +347,7 @@ export interface MaterialApplicationRecord {
   status:'preparing'|'prepared'|'applying'|'applied'|'interrupted'|'recovering'|'rolled-back';[key:string]:unknown;
 }
 export interface ExecutionConfig {
-  driver: 'codex-app-server'; executable?: string; model?: string; timeoutMs?: number; killGraceMs?: number;
+  driver: 'codex-app-server'; executable?: string; model?: string; timeoutMs?: number; startupTimeoutMs?: number; killGraceMs?: number;
 }
 export interface GitHubCIConfig {
   /** Only check runs produced by one of these GitHub App slugs can queue work. */
@@ -688,6 +688,8 @@ export interface CodexDriverOptions {
   executable?: string;
   model?: string;
   timeoutMs?: number;
+  /** thread/start and thread/resume budget in ms (100..3600000); defaults to 120000, capped by timeoutMs. */
+  startupTimeoutMs?: number;
   killGraceMs?: number;
   onEvent?: (event: Record<string, unknown>) => void;
 }
@@ -729,7 +731,7 @@ export type HarnessRole = 'worker'|'child'|'coordinator';
 export type HarnessCapability = 'structuredProgress'|'sessionResume'|'realtimeInput'|'inputAcknowledgements'|'backgroundTasks'|'subagents'|'agentTools'|'nativeBackgroundOwnership'|'boundedMaterialReadsVersion'|'workspacePreparationVersion';
 export interface HarnessExecution {
   driver:string;adapterVersion?:string;requiredCapabilities?:HarnessCapability[];
-  executable?:string;model?:string;timeoutMs?:number;killGraceMs?:number;prompt?:string;
+  executable?:string;model?:string;timeoutMs?:number;startupTimeoutMs?:number;killGraceMs?:number;prompt?:string;
   contextLimits?:ContextLimits;enableManagedJobs?:boolean;enableAgentTools?:boolean;
   /** Adapter-specific fields are checked by its registered trusted validator. */
   [key:string]:unknown;
@@ -1008,7 +1010,7 @@ export interface CoordinationEvent {
   readSet?:Array<{request:CoordinationReadRequest;version:string}>;
 }
 export function driverCapabilities(driver?: AgentDriver): DriverCapabilities;
-export function createCodexAssessor(options?: {driver?:'codex-app-server';executable?:string;model?:string;prompt?:string;timeoutMs?:number;killGraceMs?:number;contextLimits?:ContextLimits}): {
+export function createCodexAssessor(options?: {driver?:'codex-app-server';executable?:string;model?:string;prompt?:string;timeoutMs?:number;startupTimeoutMs?:number;killGraceMs?:number;contextLimits?:ContextLimits}): {
   assess(input: Record<string, unknown>): Promise<Record<string, unknown>>;
   handleEvent(input:CoordinationInput):Promise<CoordinationResult>;
   inspectContinuation(input:ContinuationInspectionInput):Promise<ContinuationDecision>;
