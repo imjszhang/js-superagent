@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0-alpha.22 — 2026-11-29
+
+- Accept normal Codex coordinator `contextCompaction` start/completion notifications after validating their shape, optional timing metadata and active thread/turn identity. Preserve the same native session and wait for the actual structured decision after compaction.
+- Keep execution tools, approval requests and unknown items blocked. Distinguish forbidden capabilities, unsupported requests/items and invalid or mismatched control events with bounded private diagnostics instead of labeling every rejection a tool attempt.
+- Cover candidate assessment, resumed work-event notification, malformed/foreign frames, actual tool denial, runtime inspection-only failure handling and cancellation cleanup using isolated protocol fixtures. Worker permissions, other Harness adapters and coordination freshness/retry policy are unchanged.
+
 ## 0.15.0-alpha.21 — 2026-11-29
 
 - Expose a public existing-state project observer with read-only SQLite sessions, coherent ticket snapshots, batched host-reference lookup and host-fact previews. Observations never initialize, migrate, recover or start execution.

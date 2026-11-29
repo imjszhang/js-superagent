@@ -40,6 +40,12 @@ SDK 使用 `createProjectAgent({projectRoot, execution:{driver:'codex-app-server
 
 Worker、子任务和协调者复用 app-server 连接管理。Worker 在工单工作区执行；协调者使用只读角色处理有限上下文，不继承 Worker 的修改权限。宿主统一负责工单、授权、验证和交付。
 
+从 `0.15.0-alpha.22` 起，协调者允许原生历史压缩的 `contextCompaction` 开始／完成通知。适配器核对通知方法、字段类型、当前 thread/turn 和无 RPC 请求 ID，并支持原生协议的可选时间字段。压缩沿用原会话，完成压缩后仍须等待本轮有效的结构化决定；它不表示工单完成或通知已经发送。
+
+执行工具、审批请求及未知 item 继续拒绝。拒绝时，私有运行目录的 `app-server-stderr.log` 记录 `coordinator-event-rejected`，包含固定错误码 `CODEX_COORDINATOR_EVENT_REJECTED`、`reason` 和有界的 `method`／`itemType`，不复制正文。`forbidden-capability` 表示已知禁止能力；`unsupported-request`／`unsupported-item`、`invalid-control-item` 和 `event-scope-mismatch` 分别表示不支持的协议项、畸形控制项及会话错配，不能仅凭旧错误文案断言模型执行了工具。这些错误仍要求检查，不自动重试。
+
+上述兼容性通过隔离的 JSON-RPC 子进程验证，覆盖首次分类、同会话通知、工具拒绝、运行时失败分类与取消清理；实际渠道送达仍需检查对应交付回执。此改动属于 Codex 协议适配，宿主业务队列和其他 Harness 的权限、调度及恢复规则保持原有合同。
+
 保存原生会话 ID 后，后续轮次使用该 ID 恢复，不使用“最近会话”，也不因失败静默新建会话。运行中反馈的入队、原生接收与模型确认分别记录；不能把写入数据库等同于已经读取。
 
 进程必须在任务交付前登记，取消及超时后等待所属进程退出再结算。`stop()` 中断当前执行，`cancel()` 撤回工单授权；未知结果须检查后再恢复，不自动重放外部操作。该机制不是 OS 容器安全边界。
