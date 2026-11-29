@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.0-alpha.0 — 2026-11-29
+
+- Candidate in development: versioned explicit-request routing with host-owned original-input identity, scoped freshness checks and an opt-in coordinator mode. Legacy coordination and inferred assessments remain supported.
+- Candidate in development: verified process-tree cleanup without an unconditional grace delay, asynchronous snapshots, identity-preserving supervision and awaited fallback cleanup.
+- Candidate in development: absolute execution deadlines across machine admission, bounded assessment and native drivers, preserving existing task-specific budget origins and cleanup ownership.
+- Publication, deployment and live channel acceptance have not yet been performed. Final validation and migration details will be recorded before release.
+
 ## 0.15.0-alpha.23 — 2026-11-29
 
 - Correct alpha.22's overstrict Codex coordinator compaction validation: consume the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; ignore unused metadata on the native protocol's open objects. In particular, accept the optional `contentTokenCount` on completed notifications.
