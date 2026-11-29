@@ -1545,7 +1545,7 @@ export class ProjectRuntime {
   }
   #coordinationRequests(event) {
     const ids = new Set(this.#store.listMeta('coordination:event:').flatMap(({ value }) => (value.receipts ?? [])
-      .filter(receipt => receipt.kind === 'request' && receipt.result?.triggerId).map(receipt => receipt.result.triggerId)));
+      .filter(receipt => ['request','route'].includes(receipt.kind) && receipt.result?.triggerId).map(receipt => receipt.result.triggerId)));
     return [...ids].map(id => this.#coordinationRequestCard(id, event)).filter(Boolean);
   }
   #retryRequest(action, event) {
@@ -1594,7 +1594,7 @@ export class ProjectRuntime {
       const row = { id: item.id, kind: item.kind, ticketId: item.ticketId ?? null, status: item.status,
         ...(projection.stale ? {materialState:'stale',materialNotice:'Earlier material content is no longer current; only event status is available.'}
           : {text:item.text.slice(0,400),summary:materialScope && (!proof || !this.#materialProofRouteAllowed(proof,this.#materialEventRoute(event))) ? null : item.result?.summary?.slice(0,400)??null}),
-        requests: (item.receipts ?? []).filter(receipt => receipt.kind === 'request' && receipt.result?.triggerId).slice(0, 4)
+        requests: (item.receipts ?? []).filter(receipt => ['request','route'].includes(receipt.kind) && receipt.result?.triggerId).slice(0, 4)
           .map(receipt => this.#coordinationRequestCard(receipt.result.triggerId, event)).filter(Boolean) };
       if (Buffer.byteLength(JSON.stringify([...recentEvents, row])) > 8000) break;
       recentEvents.push(row);provenances.push(projection,...row.requests.map(card=>this.#materialCardProvenance(card)));
@@ -1642,6 +1642,12 @@ export class ProjectRuntime {
   }
   #explicitContext(events, candidate) {
     const event=events[0];
+    const verifyRoute=()=>{for(const item of events){
+      const proof=item.id&&this.#store.getMeta(`material-event:${item.id}`);
+      if((proof||item.source?.channel==='feishu')&&!this.#materialProofRouteAllowed(proof,this.#materialEventRoute(item)))
+        throw Object.assign(new Error('Original routing source identity is no longer authorized'),{code:'assessment_authority',failureKind:'authority',retryable:false,contextChange:{resource:'authority',id:item.id??candidate?.evalId,changeKind:'original-route'}});
+    }};
+    verifyRoute();
     const allowed=meta=>!!meta && events.every(item=>this.#materialContextAllowed(meta,item));
     const card=(meta,domain)=>this.#coordinationTicketCard(meta,domain,event);
     const identity=(meta,domain)=>{
@@ -1667,6 +1673,7 @@ export class ProjectRuntime {
     const provenance=()=>this.#materialProvenance(...events.map(item=>this.#materialEventProvenance(item)),initial.provenance,
       ...initial.context.tickets.map(item=>this.#materialCardProvenance(item)),...reader.tickets().map(item=>this.#materialCardProvenance(item)));
     const verify=()=>{
+      verifyRoute();
       const current=routingDigest(assemble().context);if(current!==version)throw routingConflict('projection',event.id??candidate.evalId,version,current);
       reader.verify();const proof=provenance();
       for(const item of events){
@@ -2071,7 +2078,7 @@ export class ProjectRuntime {
     if (link) return this.#coordinationInbox().get(link.eventId);
     // Upgrade compatibility: the committed request receipt is the authoritative link.
     return this.#store.listMeta('coordination:event:').map(row => row.value).find(event =>
-      event.receipts?.some(receipt => receipt.kind === 'request' && receipt.result?.triggerId === triggerId));
+      event.receipts?.some(receipt => ['request','route'].includes(receipt.kind) && receipt.result?.triggerId === triggerId));
   }
   #assessmentConversation(origin) {
     const empty = {messages:[],provenance:this.#materialProvenance()};

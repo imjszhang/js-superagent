@@ -42,8 +42,8 @@ function fixture(t, { initialized = true, execution = { driver: 'codex-app-serve
 }
 const check = (report, id) => report.checks.find(item => item.id === id);
 
-test('setup accepts explicitly upgraded material schema without mutating it', async t => {
-  const f = fixture(t, { schema: 15 }), before = snapshot(f.base);
+for(const schema of [15,16])test(`setup accepts supported schema ${schema} without mutating it`, async t => {
+  const f = fixture(t, { schema }), before = snapshot(f.base);
   const report = await checkProjectSetup({ projectRoot: f.root }, f.deps);
   assert.equal(check(report, 'database').status, 'passed');
   assert.deepEqual(snapshot(f.base), before);
@@ -162,4 +162,9 @@ test('missing execution and unsupported database schema are reported without ini
   assert.equal(check(report, 'database').status, 'blocked');
   assert.equal(check(report, 'executor-settings').message, 'No execution adapter is configured.');
   assert.deepEqual(snapshot(f.base), before);
+});
+
+test('setup blocks unknown schema 17 without downgrading it',async t=>{
+ const f=fixture(t,{schema:17}),before=snapshot(f.base);const report=await checkProjectSetup({projectRoot:f.root},f.deps);
+ assert.equal(check(report,'database').status,'blocked');assert.deepEqual(snapshot(f.base),before);
 });
