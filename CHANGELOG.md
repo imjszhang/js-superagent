@@ -2,10 +2,10 @@
 
 ## 0.16.0-alpha.0 — 2026-11-29
 
-- Candidate in development: versioned explicit-request routing with host-owned original-input identity, scoped freshness checks and an opt-in coordinator mode. Legacy coordination and inferred assessments remain supported.
-- Candidate in development: verified process-tree cleanup without an unconditional grace delay, asynchronous snapshots, identity-preserving supervision and awaited fallback cleanup.
-- Candidate in development: absolute execution deadlines across machine admission, bounded assessment and native drivers, preserving existing task-specific budget origins and cleanup ownership.
-- Publication, deployment and live channel acceptance have not yet been performed. Final validation and migration details will be recorded before release.
+- Add versioned explicit-request routing with host-owned original-input identity, scoped freshness checks and an opt-in coordinator mode. Legacy coordination and inferred assessments remain supported.
+- Use verified process-tree cleanup without an unconditional grace delay, asynchronous snapshots, identity-preserving supervision and awaited fallback cleanup.
+- Enforce absolute execution deadlines across machine admission, bounded assessment and native drivers, preserving existing task-specific budget origins and cleanup ownership.
+- Explicit mode requires assessor capability version 1 and state schema 16. Default legacy initialization stays on schema 15; reverting the mode does not downgrade state. Preserve original stop targets, material provenance, manual recovery cycles and legacy session bindings. See the explicit-routing, process-cleanup and execution-budget guides for adoption boundaries.
 
 ## 0.15.0-alpha.23 — 2026-11-29
 

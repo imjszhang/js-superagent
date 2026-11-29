@@ -1,0 +1,28 @@
+# Routing and execution lifecycle validation
+
+The `0.16.0-alpha.0` candidate keeps three independent contracts: version-1 explicit routing and its state schema, process ownership, and an execution attempt's effective deadline. None changes a consumer's business queue or schedule. Installation, opting in, publication and live channel delivery are separate acceptance steps.
+
+## Reproducible checks
+
+Run `npm run check` on Node 24. It includes release metadata, upstream core provenance, build, declarations, the Node runtime suite, core and SQLite suites, and a clean-package consumer. Runtime test files have a maximum concurrency of four because their process fixtures and wall-clock budgets must not scale up to every CPU on a large host. Test deadlines and assertions are unchanged by that runner limit.
+
+The minimum-Node CI job additionally runs storage, queries, effects, observer, explicit-routing, execution-budget and process-tree contracts on Node 22.13.0. The local focused minimum-Node check passed 75 tests before the final review corrections; it is not a claim that the whole runtime suite ran on Node 22.
+
+Focused tests cover:
+
+- Original operator/source identities, atomic accept/attach/ignore/stop, no second candidate assessment after direct acceptance, repeated input, source batch granularity and host-parsed stop targets.
+- Default legacy behavior, unsupported-assessor rejection, schema 16 observer/setup/patrol compatibility, persistent one-way defer, manual recovery cycles and retained material provenance.
+- Unrelated observations versus actual read dependencies, including missing records, query membership, pagination, changed target authority and withdrawn material access.
+- All three native read-only routing adapters with local fake executables. These establish protocol behavior without calling a model or a live channel.
+- PID/birth reuse, reordered ownership transfers, asynchronous stale scans, guardian failure, independent cleanup, child-close evidence and preview/handoff leases.
+- Admission, shared readiness, preflight, reads, correction/retry, child and recovery budgets; timely results followed by slow cleanup; explicit cancellation; late results; reused completion objects; and unchanged default-budget/session configuration.
+
+Independent review reproduced and corrected ownership-transfer loss, an operator stop-target substitution, missed schema gates, an expiring deferred recovery cap, child deadline cancellation during cleanup, Cursor output replacement after its terminal result, reused old completion receipts and default native timeout renewal. Their regressions remain in the ordinary suites. The command-identity fixture uses an explicit registration/release handshake rather than racing an instantaneous process; it still requires both real registered identities and verified exit.
+
+## Consumer and performance evidence
+
+The first unpacked SDK/scheduler candidate combination passed the skill's 60 tests and scheduler's 213 tests, with no skips. A separate host integration passed 164 tests and an additional actual-command intake fixture. These consumer results establish the optional public binding boundary; they neither gate the SDK on that application's private rules nor establish publication or real external delivery. Final registry installation must verify the exact archive separately.
+
+Process timing samples and their limits are in [process cleanup](process-cleanup.md). Routing removes a redundant semantic assessment for eligible explicit work; bounded reads and corrections can still need additional model turns. No test establishes a particular provider startup latency or guarantees that every request can avoid a genuine stale dependency.
+
+The first local full check used automatic 32-CPU file concurrency and produced timing failures. It was stopped and its partial results retained, not recorded as a passing check. After independent review fixes, the complete check is rerun with bounded concurrency; release CI and its archive manifest identify the final tested source. No test timeout was increased or test skipped to hide that initial run.
