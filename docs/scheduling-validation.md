@@ -10,7 +10,7 @@ The scheduler changes are generic runtime behavior. The core provenance remains 
 - Notification tests cover dirty versions, rollback, bounded snapshot retries, explicit full reconciliation, startup compensation and stopping during machine preparation. With the only Worker occupied, 101 due notifications pass the 100-message drain boundary without waiting for the 60-second fallback.
 - Existing assessment-refresh tests protect a subtle fast-path boundary: after an invalid supplementary input is rejected, the surviving primary input must still enter its next evaluation. Checking for an empty worker queue cannot skip `evaluateDue()`.
 
-Targeted validation passed: 15 event/notification tests, 46 assessment-refresh tests, 15 Store tests, 19 Effects/owner tests, and 26 coordination/control tests. Full release checks and clean package integration are also required before publication; the release workflow and retained manifest identify the exact published source.
+Targeted validation passed: 16 event/notification tests, 46 assessment-refresh tests, 15 Store tests, 19 Effects/owner tests, and 26 coordination/control tests. Full release checks and clean package integration are also required before publication; the release workflow and retained manifest identify the exact published source.
 
 ## Empty runtime observation
 

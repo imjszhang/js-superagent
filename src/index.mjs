@@ -4662,10 +4662,13 @@ export class ProjectRuntime {
     }
   }
   #trackNotificationFlush(operation) {
-    const pending = operation.finally(() => {
+    let completed = false;
+    const pending = operation.then(result => { completed = true; return result; }).finally(() => {
       if (this.#flushing !== pending) return;
       this.#flushing = undefined;
-      if (!this.#stopping && !this.isPaused() && this.#effects.hasRunnable(this.#notificationHandlers())) this.#requestPass();
+      // A rejected claim/preparation has not entered Effects' handler backoff.
+      // Leave it to the fallback pass instead of immediately retrying a due row.
+      if (completed && !this.#stopping && !this.isPaused() && this.#effects.hasRunnable(this.#notificationHandlers())) this.#requestPass();
     });
     this.#flushing = pending;
     return pending;

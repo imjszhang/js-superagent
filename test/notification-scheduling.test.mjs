@@ -10,6 +10,7 @@ import { Store } from '../src/store.mjs';
 import { Outbox } from '../src/outbox.mjs';
 import { Effects } from '../src/effects.mjs';
 import { RuntimeMachineGuard } from '../src/runtime/machine-guard.mjs';
+import { PassScheduler } from '../src/runtime/pass-scheduler.mjs';
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function until(predicate) {
@@ -161,5 +162,41 @@ test('a full notification batch immediately continues while the Worker lane is o
     f.runtime.resume();
     await until(() => external.db.prepare("SELECT COUNT(*) AS count FROM receipts WHERE id LIKE 'drain-limit-%' AND status = 'sent'").get().count === 101);
     assert.equal(f.runtime.status().active, true, 'the Worker lane must remain occupied throughout the drain');
+  } finally { release.resolve(); external.close(); }
+});
+
+test('a failed notification claim does not self-wake and keeps its durable receipt retryable', async t => {
+  const entered = deferred(), release = deferred();
+  const f = fixture(t, { operator: false, run: async () => {
+    entered.resolve(); await release.promise;
+    return { status: 'waiting', summary: 'The fixture Worker can now stop.' };
+  } });
+  await f.runtime.prepareExecution();
+  f.runtime.submit({ text: 'Keep the Worker lane occupied during notification failure' });
+  f.runtime.start({ intervalMs: 60000 });
+  const external = new Store(f.databasePath), outbox = new Outbox(external, new Effects(external));
+  let attempts = 0, wakes = 0;
+  try {
+    await entered.promise; await delay(100);
+    outbox.send({ id: 'failed-claim', kind: 'reply', channel: { source: 'local', thread: 'notification-failure-fixture', address: {} }, text: 'Durable fixture receipt' });
+    const atomic = Store.prototype.atomic, request = PassScheduler.prototype.request;
+    const failing = t.mock.method(Store.prototype, 'atomic', function(callback) {
+      const stack = new Error().stack;
+      if (this.path === f.databasePath && stack.includes('Effects.runNext') && stack.includes('#flushNotifications')) {
+        attempts++; throw new Error('Fixture notification claim unavailable');
+      }
+      return atomic.call(this, callback);
+    });
+    // Bound a regression's microtask loop so the test timer can report failure.
+    t.mock.method(PassScheduler.prototype, 'request', function() { if (++wakes <= 20) return request.call(this); });
+    f.runtime.resume(); await delay(50);
+    assert.equal(attempts, 1, 'A rejected claim must wait for another event or the fallback timer');
+    assert.ok(wakes < 3, `A rejected flush scheduled ${wakes} passes`);
+    assert.equal(outbox.status('failed-claim'), 'pending');
+    assert.equal(new Effects(external).list().find(effect => effect.key === 'failed-claim').token, null);
+    failing.mock.restore();
+    f.runtime.resume();
+    await until(() => outbox.status('failed-claim') === 'sent');
+    assert.equal(attempts, 1);
   } finally { release.resolve(); external.close(); }
 });
