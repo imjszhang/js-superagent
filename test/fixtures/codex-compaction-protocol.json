@@ -1,0 +1,311 @@
+{
+  "generation": {
+    "command": "codex app-server generate-json-schema --out <directory>",
+    "note": "Notification and contextCompaction branches are retained with references inlined; stable and experimental shapes agree. IDs, times and payloads are synthetic.",
+    "versions": [
+      {
+        "version": "0.135.0",
+        "sourceSha256": {
+          "v2/ItemStartedNotification.json": "c9f5c61f55fc648dad054ff103c576510383f036b7b399e0495f1c923d74efe4",
+          "v2/ItemCompletedNotification.json": "43eb2467648ab906ff062a71ef596956900c5bff65fa6a3b71e57770b0b0c34c"
+        }
+      },
+      {
+        "version": "0.171.0-alpha.13.2",
+        "sourceSha256": {
+          "v2/ItemStartedNotification.json": "9b10a841b41b8026e594cf982e1562b5909016e0bde8ff6495d220f4e9841a6b",
+          "v2/ItemCompletedNotification.json": "014920e27bd4b0d96bb63b1341251fd90b8f1708d865b3894fe3dfd6f0a83385"
+        }
+      }
+    ]
+  },
+  "schemas": {
+    "0.135.0": {
+      "item/started": {
+        "type": "object",
+        "required": [
+          "method",
+          "params"
+        ],
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "item/started"
+            ],
+            "title": "Item/startedNotificationMethod"
+          },
+          "params": {
+            "title": "ItemStartedNotification",
+            "type": "object",
+            "required": [
+              "item",
+              "startedAtMs",
+              "threadId",
+              "turnId"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "type"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "contextCompaction"
+                    ],
+                    "title": "ContextCompactionThreadItemType"
+                  }
+                },
+                "title": "ContextCompactionThreadItem"
+              },
+              "startedAtMs": {
+                "description": "Unix timestamp (in milliseconds) when this item lifecycle started.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "threadId": {
+                "type": "string"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "title": "Item/startedNotification"
+      },
+      "item/completed": {
+        "type": "object",
+        "required": [
+          "method",
+          "params"
+        ],
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "item/completed"
+            ],
+            "title": "Item/completedNotificationMethod"
+          },
+          "params": {
+            "title": "ItemCompletedNotification",
+            "type": "object",
+            "required": [
+              "completedAtMs",
+              "item",
+              "threadId",
+              "turnId"
+            ],
+            "properties": {
+              "completedAtMs": {
+                "description": "Unix timestamp (in milliseconds) when this item lifecycle completed.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "item": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "type"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "contextCompaction"
+                    ],
+                    "title": "ContextCompactionThreadItemType"
+                  }
+                },
+                "title": "ContextCompactionThreadItem"
+              },
+              "threadId": {
+                "type": "string"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "title": "Item/completedNotification"
+      }
+    },
+    "0.171.0-alpha.13.2": {
+      "item/started": {
+        "properties": {
+          "method": {
+            "enum": [
+              "item/started"
+            ],
+            "title": "Item/startedNotificationMethod",
+            "type": "string"
+          },
+          "params": {
+            "properties": {
+              "item": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "contextCompaction"
+                    ],
+                    "title": "ContextCompactionThreadItemType",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "type"
+                ],
+                "title": "ContextCompactionThreadItem",
+                "type": "object"
+              },
+              "startedAtMs": {
+                "description": "Unix timestamp (in milliseconds) when this item lifecycle started.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "threadId": {
+                "type": "string"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "startedAtMs",
+              "threadId",
+              "turnId"
+            ],
+            "title": "ItemStartedNotification",
+            "type": "object"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "title": "Item/startedNotification",
+        "type": "object"
+      },
+      "item/completed": {
+        "properties": {
+          "method": {
+            "enum": [
+              "item/completed"
+            ],
+            "title": "Item/completedNotificationMethod",
+            "type": "string"
+          },
+          "params": {
+            "properties": {
+              "completedAtMs": {
+                "description": "Unix timestamp (in milliseconds) when this item lifecycle completed.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "contentTokenCount": {
+                "default": null,
+                "description": "Native content tokens for the completed assistant message, including a sampled footer. Null when unavailable. Completion telemetry is not part of the stored thread item.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "item": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "contextCompaction"
+                    ],
+                    "title": "ContextCompactionThreadItemType",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "type"
+                ],
+                "title": "ContextCompactionThreadItem",
+                "type": "object"
+              },
+              "threadId": {
+                "type": "string"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "completedAtMs",
+              "item",
+              "threadId",
+              "turnId"
+            ],
+            "title": "ItemCompletedNotification",
+            "type": "object"
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ],
+        "title": "Item/completedNotification",
+        "type": "object"
+      }
+    }
+  },
+  "frames": {
+    "item/started": {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "contextCompaction",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "startedAtMs": 1700000000000,
+          "completedAtMs": null
+        },
+        "threadId": "11111111-1111-4111-8111-111111111111",
+        "turnId": "turn-1",
+        "startedAtMs": 1700000000000
+      },
+      "emittedAtMs": 1700000000000
+    },
+    "item/completed": {
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "type": "contextCompaction",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "startedAtMs": 1700000000000,
+          "completedAtMs": 1700000000001
+        },
+        "threadId": "11111111-1111-4111-8111-111111111111",
+        "turnId": "turn-1",
+        "contentTokenCount": null,
+        "completedAtMs": 1700000000001
+      },
+      "emittedAtMs": 1700000000002
+    }
+  }
+}

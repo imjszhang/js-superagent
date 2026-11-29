@@ -40,7 +40,9 @@ SDK 使用 `createProjectAgent({projectRoot, execution:{driver:'codex-app-server
 
 Worker、子任务和协调者复用 app-server 连接管理。Worker 在工单工作区执行；协调者使用只读角色处理有限上下文，不继承 Worker 的修改权限。宿主统一负责工单、授权、验证和交付。
 
-从 `0.15.0-alpha.22` 起，协调者允许原生历史压缩的 `contextCompaction` 开始／完成通知。适配器核对通知方法、字段类型、当前 thread/turn 和无 RPC 请求 ID，并支持原生协议的可选时间字段。压缩沿用原会话，完成压缩后仍须等待本轮有效的结构化决定；它不表示工单完成或通知已经发送。
+从 `0.15.0-alpha.22` 起，协调者识别原生历史压缩的 `contextCompaction` 开始／完成通知，但该版本的封闭字段表在后续真实验收中拒绝了合法完成字段 `contentTokenCount: null`。`0.15.0-alpha.23` 候选改为只检查消费所需的合同：方法为 `item/started` 或 `item/completed`，item 类型为 `contextCompaction`，item ID、thread ID、turn ID 为字符串，thread/turn 严格匹配当前会话，且没有 RPC 请求 ID。原生协议的对象允许扩展；未消费的时间、计数及其他元数据不参与授权、工具调用或结果提取，ID 也不增加原生协议未要求的格式限制。
+
+协议依据为实际执行端 Codex `0.171.0-alpha.13.2` 的 `app-server generate-json-schema --out <directory>` 输出，普通和 `--experimental` 输出的相关结构一致；`0.135.0` 只作旧版本对照。开始和完成通知分别使用完整原生结构的合成夹具，完成通知覆盖可选 `contentTokenCount` 的 null、整数及额外元数据。压缩沿用原会话，完成压缩后仍须等待本轮有效的结构化决定；它不表示工单完成或通知已经发送。
 
 执行工具、审批请求及未知 item 继续拒绝。拒绝时，私有运行目录的 `app-server-stderr.log` 记录 `coordinator-event-rejected`，包含固定错误码 `CODEX_COORDINATOR_EVENT_REJECTED`、`reason` 和有界的 `method`／`itemType`，不复制正文。`forbidden-capability` 表示已知禁止能力；`unsupported-request`／`unsupported-item`、`invalid-control-item` 和 `event-scope-mismatch` 分别表示不支持的协议项、畸形控制项及会话错配，不能仅凭旧错误文案断言模型执行了工具。这些错误仍要求检查，不自动重试。
 

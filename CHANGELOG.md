@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0-alpha.23 — 2026-11-29
+
+- Correct alpha.22's overstrict Codex coordinator compaction validation: consume the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; ignore unused metadata on the native protocol's open objects. In particular, accept the optional `contentTokenCount` on completed notifications.
+- Preserve tool/approval denial, unknown-item rejection, structured-result selection, inspection-only failures and cancellation cleanup. Metadata cannot dispatch a tool or replace a classification result; coordination freshness, retries and other Harness adapters are unchanged.
+- Derive separate start/completion fixtures from the actual Codex `0.171.0-alpha.13.2` generated protocol, with `0.135.0` as an older comparison. Cover nullable/numeric completion telemetry, opaque string identifiers and future metadata alongside the existing scope and capability rejection cases. Alpha.22's historical test results do not establish compatibility with the completed frame discovered in subsequent live acceptance.
+
 ## 0.15.0-alpha.22 — 2026-11-29
 
 - Accept normal Codex coordinator `contextCompaction` start/completion notifications after validating their shape, optional timing metadata and active thread/turn identity. Preserve the same native session and wait for the actual structured decision after compaction.
