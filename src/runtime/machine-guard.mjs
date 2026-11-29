@@ -1,4 +1,4 @@
-import { createExecutionBudget, EXECUTION_COMPLETED, EXECUTION_CONTINUING } from './execution-budget.mjs';
+import { createExecutionBudget, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS } from './execution-budget.mjs';
 import { createMachineCoordinator } from '../machine-coordination.mjs';
 import { inspectProjectIdentity, assertProjectIdentity, assertLegacyProjectRoot } from '../project-identity.mjs';
 import { childOwner } from '../runtime-owner.mjs';
@@ -174,11 +174,12 @@ export class RuntimeMachineGuard {
       throw Object.assign(new Error('A limited machine budget requires handing off the parent slot while waiting for a child'), {code:'MACHINE_CHILD_CAPACITY'});
     }
   }
-  async model(work, input, kind) {
+  async model(work, input, kind, driverTimeoutMs) {
     const key = input.runId ?? `${kind}-${randomUUID()}`;
+    const timeoutMs = input.timeoutMs === undefined ? driverTimeoutMs : driverTimeoutMs === undefined ? input.timeoutMs : Math.min(input.timeoutMs, driverTimeoutMs);
     // Ordinary workers keep their historical budget start after machine admission.
     // Host-deadlined recovery/child/coordinator inputs already have a fixed cap.
-    const budget = createExecutionBudget({ deadlineAt: input.deadlineAt ?? this.inputDeadlines?.get(input), ...(kind === 'coordinator' ? { timeoutMs: input.timeoutMs } : {}), signal: input.signal, now: this.now });
+    const budget = createExecutionBudget({ deadlineAt: input.deadlineAt ?? this.inputDeadlines?.get(input), ...(kind === 'coordinator' ? { timeoutMs } : {}), signal: input.signal, now: this.now });
     const registerProcess = input.registerProcess;
     const guardians = [];
     let executionBudget;
@@ -187,7 +188,7 @@ export class RuntimeMachineGuard {
       budget.check('machine-ready');
       await this.ready();
       budget.check('machine-ready');
-      executionBudget = createExecutionBudget({ deadlineAt: budget.deadlineAt, timeoutMs: input.timeoutMs, signal: input.signal, now: this.now });
+      executionBudget = createExecutionBudget({ deadlineAt: budget.deadlineAt, timeoutMs, signal: input.signal, now: this.now });
       if (executionBudget.deadlineAt) (this.inputDeadlines ??= new WeakMap()).set(input, executionBudget.deadlineAt);
       (this.executionBudgets ??= new Map()).set(key, executionBudget);
       const result = await work({ ...executionBudget.input(input, 'model-start'), signal: executionBudget.signal,
@@ -213,7 +214,7 @@ export class RuntimeMachineGuard {
       get: (_target,key) => {
       const value=Reflect.get(driver,key,driver);
       if(typeof value!=='function')return value;
-      if(!cache.has(key))cache.set(key,methods.has(key) ? input=>this.model(arg=>value.call(driver,arg),input,kind) : value.bind(driver));
+      if(!cache.has(key))cache.set(key,methods.has(key) ? input=>this.model(arg=>value.call(driver,arg),input,kind,driver[EXECUTION_TIMEOUT_MS]) : value.bind(driver));
       return cache.get(key);
     } });
   }

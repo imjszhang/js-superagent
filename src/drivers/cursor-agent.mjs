@@ -1,4 +1,4 @@
-import { withExecutionBudget, EXECUTION_COMPLETED } from '../runtime/execution-budget.mjs';
+import { withExecutionBudget, EXECUTION_COMPLETED, EXECUTION_TIMEOUT_MS } from '../runtime/execution-budget.mjs';
 import { execFileProbe as exec } from './executable-probe.mjs';
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -187,7 +187,7 @@ function workerPrompt(input, options, context) {
 export function createCursorAgentDriver(value, context = {}) {
   const role = context.role ?? 'worker';
   const options = validateCursorOptions(value, { role });
-  return { reportVersion: 2, capabilities: Object.freeze({ reportVersion: 2, sessionResume: true, boundedContextVersion: 1, structuredProgress: false, realtimeInput: false,
+  return { [EXECUTION_TIMEOUT_MS]: options.timeoutMs, reportVersion: 2, capabilities: Object.freeze({ reportVersion: 2, sessionResume: true, boundedContextVersion: 1, structuredProgress: false, realtimeInput: false,
     inputAcknowledgements: false, backgroundTasks: false, subagents: false, agentTools: false, nativeBackgroundOwnership: false }),
     async inspectRecovery() { return null; },
     async run(input) {

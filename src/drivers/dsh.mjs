@@ -1,4 +1,4 @@
-import { withExecutionBudget, EXECUTION_COMPLETED } from '../runtime/execution-budget.mjs';
+import { withExecutionBudget, EXECUTION_COMPLETED, EXECUTION_TIMEOUT_MS } from '../runtime/execution-budget.mjs';
 import { nativeHandoffClosed, nativeHandoffJobIds, nativeHandoffEvidenceReceipts, createNativeHandoffOwnership } from '../runtime/native-handoff.mjs';
 import { validateNativeHandoff } from './dsh-lease.mjs';
 import { execFileProbe as exec } from './executable-probe.mjs';
@@ -524,7 +524,7 @@ export function createDshSdkDriver(value, context = {}) {
   const role = context.role ?? 'worker';
   const options = validateDshOptions(value, { driver: 'dsh-sdk', role }), active = new Map();
   const nativeBackgroundOwnership = role === 'worker' && options.permission !== 'read-only';
-  return { reportVersion: 2, capabilities: Object.freeze({ reportVersion: 2, sessionResume: true, boundedContextVersion: 1, structuredProgress: !!options.enableAgentTools, realtimeInput: true, inputAcknowledgements: true, backgroundTasks: !!options.enableManagedJobs, subagents: !!options.enableManagedJobs, agentTools: !!options.enableAgentTools, nativeBackgroundOwnership,
+  return { [EXECUTION_TIMEOUT_MS]: options.timeoutMs, reportVersion: 2, capabilities: Object.freeze({ reportVersion: 2, sessionResume: true, boundedContextVersion: 1, structuredProgress: !!options.enableAgentTools, realtimeInput: true, inputAcknowledgements: true, backgroundTasks: !!options.enableManagedJobs, subagents: !!options.enableManagedJobs, agentTools: !!options.enableAgentTools, nativeBackgroundOwnership,
     ...(options.materialAccess === 'host-only' ? { boundedMaterialReadsVersion: 1 } : {}), ...(options.enableAgentTools ? { workspacePreparationVersion: 1 } : {}) }),
     async inspectRecovery(input) {
       return inspectDshRecovery(options, input);

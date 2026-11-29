@@ -1,4 +1,4 @@
-import { withExecutionBudget, EXECUTION_COMPLETED, ExecutionBudgetExhausted } from '../runtime/execution-budget.mjs';
+import { withExecutionBudget, EXECUTION_COMPLETED, ExecutionBudgetExhausted, EXECUTION_TIMEOUT_MS } from '../runtime/execution-budget.mjs';
 import { parseAssessmentReport } from '../runtime/assessment.mjs';
 import { spawn } from 'node:child_process';
 import { buildWorkerContext, contextLimits as validateContextLimits } from '../runtime/worker-context.mjs';
@@ -107,6 +107,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
   const active = new Map();
   const recoverySignature = codexRecoverySignature({model:model??null,rolePrompt:rolePrompt??null,enableManagedJobs,enableAgentTools,role});
   return {
+    [EXECUTION_TIMEOUT_MS]: timeoutMs,
     reportVersion: 2,
     capabilities: Object.freeze({ reportVersion: 2, structuredProgress: true, sessionResume: true, realtimeInput: true, inputAcknowledgements: true, backgroundTasks: enableManagedJobs, subagents: enableManagedJobs, agentTools: enableAgentTools, boundedContextVersion: 1 }),
     async sendInput({ runId, inputId, text } = {}) {

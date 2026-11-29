@@ -13,6 +13,8 @@
 
 机器准入在入队、每次获取槽、刚获得槽及共享身份探测前后检查预算。等待过期取消排队，已获得的空槽归还，模型不启动。单个等待者过期不取消其他调用共享的身份探测。父 Worker 等待 child 后重新取得槽也使用原执行预算。`run`、`assess`、`handleEvent`、`inspectContinuation`、`routeExplicit` 使用相同准入保护。
 
+内置驱动通过内部实例元数据提供有效默认 timeout；即使旧配置省略该字段，取得资格后仍固定首次执行截止，before-start 重试只拿剩余时间。该元数据不写入持久配置、公开 capabilities 或 session 的 execution digest，不要求已有会话换绑。
+
 bounded assessment/work-event 的上下文读取、格式修复、退避和下一轮模型都检查真实剩余时间。预算已尽不开始新的读取或重试。Codex 从 `run` 入口覆盖隔离预检，RPC 取自身上限与总剩余的较小值；DSH/Cursor 保留各自协议，版本探测也计入预算。配置校验需要的局部 timeout 下限不能延长绝对上限。只读 executable metadata probe 被取消后仍等待其 child close；这不表示一个已经提交的模型任务可以安全重放。
 
 ## 及时结果和慢清理

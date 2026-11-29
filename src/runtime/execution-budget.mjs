@@ -2,6 +2,8 @@
 // Internal adapter evidence. Never serialized as part of a business report.
 export const EXECUTION_COMPLETED = Symbol('native execution completed before cleanup');
 export const EXECUTION_CONTINUING = Symbol('execution continues after native cleanup');
+// Runtime metadata, never part of persisted execution settings or capabilities.
+export const EXECUTION_TIMEOUT_MS = Symbol('effective driver execution timeout');
 const receipts = new WeakMap();
 export function copyExecutionReceipt(source, result) {
   const completedAt = typeof source === 'number' ? source : source && typeof source === 'object' ? receipts.get(source) : undefined;

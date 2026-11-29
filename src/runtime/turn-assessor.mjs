@@ -1,5 +1,5 @@
 import { explicitRoutingVersion, explicitRoutingSchema, runExplicitRoute, explicitRoutingPrompt } from './explicit-routing.mjs';
-import { createExecutionBudget, ExecutionBudgetExhausted, captureExecutionReceipt, copyExecutionReceipt, EXECUTION_CONTINUING } from './execution-budget.mjs';
+import { createExecutionBudget, ExecutionBudgetExhausted, captureExecutionReceipt, copyExecutionReceipt, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS } from './execution-budget.mjs';
 import { randomUUID } from 'node:crypto';
 import { boundedCandidate } from '../context.mjs';
 import { runBoundedAssessment } from '../context-requests.mjs';
@@ -13,6 +13,7 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
   const nativeTurn = runTurn;
   runTurn = turn => captureExecutionReceipt(nativeTurn, turn);
   return {
+    [EXECUTION_TIMEOUT_MS]: config.timeoutMs,
     config: structuredClone(config),
     explicitRoutingVersion,
     async routeExplicit(input) {

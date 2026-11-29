@@ -3,14 +3,17 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING, withExecutionBudget, copyExecutionReceipt } from '../src/runtime/execution-budget.mjs';
+import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS, withExecutionBudget, copyExecutionReceipt } from '../src/runtime/execution-budget.mjs';
 import { RuntimeMachineGuard } from '../src/runtime/machine-guard.mjs';
 import { coordinationFailure, runBoundedWorkEvent } from '../src/runtime/coordination.mjs';
 import { assessmentFailure } from '../src/runtime/assessment.mjs';
 import { runBoundedAssessment } from '../src/context-requests.mjs';
 import { createCodexAppServerDriver } from '../src/drivers/codex-app-server.mjs';
-import { executeDshTurn } from '../src/drivers/dsh.mjs';
-import { executeCursorTurn } from '../src/drivers/cursor-agent.mjs';
+import { executeDshTurn, createDshSdkDriver } from '../src/drivers/dsh.mjs';
+import { executeCursorTurn, createCursorAgentDriver } from '../src/drivers/cursor-agent.mjs';
+
+import { createHarnessRegistry } from '../src/harness/registry.mjs';
+import { createTurnAssessor } from '../src/runtime/turn-assessor.mjs';
 
 const at = value => new Date(value).toISOString();
 const exhausted = error => error.code === 'EXECUTION_BUDGET_EXHAUSTED' && error.retryable === false;
@@ -208,4 +211,48 @@ test('a reused result object cannot lend a previous attempt receipt to a late ex
   await assert.rejects(withExecutionBudget({ deadlineAt: at(Date.now() + 20) }, 1000, async () => {
     await new Promise(resolve => setTimeout(resolve, 40)); return oldReceipt;
   }), exhausted);
+});
+
+
+test('native default timeout stays runtime metadata and leaves legacy execution binding unchanged', () => {
+  const registry = createHarnessRegistry(), saved = { driver: 'codex-app-server' };
+  assert.deepEqual(registry.validateExecution(saved), saved);
+  const description = registry.describeExecution(saved), driver = registry.createDriver(saved);
+  assert.equal(JSON.stringify(description.execution), '{"driver":"codex-app-server"}');
+  assert.equal(driver[EXECUTION_TIMEOUT_MS], 600000);
+  assert.equal(Object.hasOwn(driver.capabilities, 'timeoutMs'), false);
+  assert.equal(Object.getOwnPropertySymbols(driver.capabilities).length, 0);
+  assert.equal(createCodexAppServerDriver({ timeoutMs: 7000 })[EXECUTION_TIMEOUT_MS], 7000);
+  assert.equal(createCursorAgentDriver({})[EXECUTION_TIMEOUT_MS], 900000);
+  assert.equal(createDshSdkDriver({ model: 'fixture', backend: { auth: 'api-key', provider: 'deepseek-official',
+    protocol: 'anthropic-messages', baseURL: 'https://api.deepseek.com/anthropic', apiKeyEnv: 'TEST_BUDGET_NO_KEY' } })[EXECUTION_TIMEOUT_MS], 600000);
+  assert.equal(createTurnAssessor({ config: { timeoutMs: 120000 }, runTurn() {} })[EXECUTION_TIMEOUT_MS], 120000);
+  assert.deepEqual(registry.describeExecution(saved).execution, saved);
+});
+
+test('omitted native timeout is fixed after admission and before-start retry keeps the same original input cap', async () => {
+  const clock = { now: 0 }, seen = [], original = { runId: 'default-native-retry' };
+  const f = machine(clock, () => ({ acquired: true, slot: {} })), native = createCodexAppServerDriver();
+  native.run = async input => {
+    seen.push({ deadlineAt: input.deadlineAt, timeoutMs: input.timeoutMs });
+    if (seen.length === 1) throw Object.assign(new Error('temporary fork error'), { code: 'EAGAIN' });
+    return { state: 'ready' };
+  };
+  const facade = f.guard.driver(native);
+  await assert.rejects(facade.run(original), { code: 'EAGAIN' }); clock.now = 45000;
+  await facade.run(original);
+  assert.deepEqual(seen, [{ deadlineAt: at(600000), timeoutMs: 600000 }, { deadlineAt: at(600000), timeoutMs: 555000 }]);
+  assert.deepEqual(original, { runId: 'default-native-retry' });
+  clock.now = 600000; await assert.rejects(facade.run(original), exhausted); assert.equal(seen.length, 2);
+});
+
+test('native default metadata preserves ordinary worker queue timing and never widens an explicit local cap', async () => {
+  for (const [kind, supplied, expected] of [['worker', undefined, 600000], ['coordinator', undefined, 599950], ['worker', 1000, 1000], ['worker', 900000, 600000]]) {
+    const clock = { now: 0 }, f = machine(clock, () => { clock.now = 50; return { acquired: true, slot: {} }; });
+    let observed;
+    const driver = { [EXECUTION_TIMEOUT_MS]: 600000, async run(input) { observed = input; return { state: 'ready' }; } };
+    await f.guard.driver(driver, kind).run({ runId: `${kind}-${supplied}`, ...(supplied === undefined ? {} : { timeoutMs: supplied }) });
+    assert.equal(observed.timeoutMs, expected);
+    assert.equal(observed.deadlineAt, at(50 + expected));
+  }
 });
