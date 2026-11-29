@@ -96,7 +96,7 @@ PR 绑定保存原工单、提交、历史显式关联提交和最后观察结�
 
 ## 调度、停止与恢复
 
-`runNext()` 处理队列，最多调用一次 Driver。`start({ intervalMs })` 在宿主进程中轮询，同实例不会重叠执行；`status()` 提供循环状态、最近错误和队列情况。CLI `run`、`serve` 使用相同入口，后者在前台运行，不安装系统服务。
+`runNext()` 处理队列，最多调用一次 Driver。`start({ intervalMs })` 在宿主进程内合并提交后的唤醒，默认 2 秒兜底检查跨进程写入、到期退避和外部来源；显式 `intervalMs` 仍支持不小于 10 ms。同实例不会重叠执行；`status()` 提供循环状态、最近错误和队列情况。CLI `run`、`serve` 使用相同入口，后者在前台运行，不安装系统服务。
 
 系统后台服务是独立的可选管理层。`service install` 准备 macOS 用户 LaunchAgent，`service start` 才显式启动；默认 `poll` 运行既有 `serve`，可选 `webhook` 运行 `github listen` 并继续轮询。launchd 管理登录启动与进程异常退出恢复，项目 SQLite 管理业务状态；显式停止保持停用。轮询不需要公网入站地址，HTTPS 仅用于 GitHub 主动投递。用户注销、机器睡眠或关机时不保证在线，具体操作见[后台运行与重启恢复](background-service.md)。
 
@@ -125,3 +125,13 @@ App transport 固定 GitHub API 来源，按配置仓库和所需权限申请短
 数据库 v2 保留旧 `tickets` 表，新增领域表、`kv`、`effects` 和 `receipts`。v1 升级前生成一致性备份，转换与失败处理见 [运行时迁移记录](runtime-migration.md)。第四阶段配置使用 v2，并只读兼容旧 v1；配置版本与数据库版本独立管理，不能用配置版本判断数据库是否迁移。
 
 真实 Codex Worker、持久化执行配置、隔离工作区、GitHub Issue 轮询／回传，以及显式关联的 PR 审阅与 CI 续作已接入。PR／CI 已通过真实三轮执行、双渠道回传、远端 Actions 转绿和过期反馈回归，证据见 [阶段记录](github-pr-ci.md)。GitHub App／Webhook 已通过真实签名接单、两轮 Codex 同工单续作、App Bot 回传、官方重投和重启去重验收，证据见 [App／Webhook 记录](phase5-app-webhook-acceptance.json)；本机 HTTP 另验证篡改拒绝与冲突拒绝。macOS 后台服务已通过真实 App 轮询三轮执行、停止补收、空闲和执行中进程崩溃拉起、工具退出及显式重试恢复验收，证据见[后台服务记录](phase5-background-acceptance.json)。该记录未实测整机重启／重新登录，也未配置固定 HTTPS；临时验收服务已卸载，长期项目部署单独记录。语义 Assessor、fork PR、其他渠道、自动推送／合并／采纳、工作区清理、独立成果验证器和面板仍待后续实现。固定 HTTPS、持续在线主机和交付保留期清理由部署者配置。当前领域核心来源及许可证记录见 [第一阶段提取说明](core-extraction.md)。
+
+## Commit-driven scheduling
+
+A process-local wake is a scheduling hint, not a durable queue or an ownership grant. Store callbacks run only after the outer transaction commits; rolled-back savepoints discard their callbacks. Callback failures cannot turn a committed transaction into an apparent rollback. In-process ingress, pending coordination, owner controls, effect changes and released worker capacity coalesce into one scheduler microtask. Child lanes notify the parent loop. Stop invalidates queued passes and late callbacks from a prior loop cannot restart it.
+
+The timer remains necessary: external writers cannot emit an in-memory hint, and retry deadlines and source polling still depend on time. The default fallback is 2 seconds; an explicit interval remains supported. This changes neither machine lease heartbeat timing nor the scheduling cadence of a consumer such as a 30-minute batch job. A blocked event loop can still delay a pass.
+
+Ready effects are filtered in SQLite without a claim transaction when empty or not yet due. All eligible rows remain available to custom priority comparators. Claims recheck readiness, owner tokens and generations inside the write transaction; only demonstrably dead claims are recovered. The runtime does not reserve a worker lane merely to discover an empty queue. Active/open store views and literal metadata prefixes use indexed predicates while retaining their existing ordering and copies.
+
+Background notifications drain due effects and reconcile dirty attention, with a 30-second full reconciliation for external changes. Explicit `flushNotifications()` still performs a full attention reconciliation. Durable receipts and retry backoff remain authoritative; scheduling a send is not proof of delivery.

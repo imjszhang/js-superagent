@@ -75,6 +75,7 @@ import { readEventDiagnostics, readEventDiagnostic, readReplyDiagnostics } from 
 import { migrateDatabaseSync } from './database-maintenance.mjs';
 import { assertDatabaseAvailable } from './database-maintenance.mjs';
 import { Effects, Later } from './effects.mjs';
+import { PassScheduler } from './runtime/pass-scheduler.mjs';
 import { Outbox } from './outbox.mjs';
 import { migrateLegacy } from './migration.mjs';
 import { DEFAULT_EXECUTION_DRIVER, initializeProjectConfig, readProjectConfig, mergeProjectConfig, writeProjectConfig, validateProjectOptions } from './config.mjs';
@@ -92,6 +93,7 @@ import { webhookError, readWebhookSecret, webhookConfigurationKey, webhookRoute 
 import { Engine, latestAssignment } from '../dist/core/index.js';
 
 const WORKER_LANE = Symbol('internal worker lane');
+const SCHEDULER_WAKE = Symbol('parent scheduler wake');
 // Sibling scheduling lanes in one process share assignment-owned background work.
 const JOB_POOLS = new Map();
 const NATIVE_POOLS = new Map();
@@ -128,15 +130,15 @@ export class ProjectRuntime {
   #busy = false; #retainLock = false; #runError; #inflight; #controller; #timer; #loop; #stopping = false; #stopPromise; #lastError; #loopToken;
   #repositoryRequest; #repositorySourceId; #feishuSDK; #feishuConnection; #feishuConnecting; #feishuGeneration = 0; #feishuSourceId; #feishuState = 'stopped';
   #jobSweep; #machine; #machineDependencies; #machineHeld = false; #machineWrapped = false; #machineReady = false; #machineRetryAt = 0; #machinePreparing; #guardChannels = new WeakMap();
-  #controlMethods = new Map(); #controlsDrain; #changeWatches = new Set();
-  constructor({ projectRoot, driver, harnessRegistry, workspace, execution, github, githubChannel, repositoryRequest, assessor, sources = [], feishuSDK, [WORKER_LANE]: lane = 0, [MACHINE_DEPENDENCIES]: machineDependencies, [MACHINE_GUARD]: machineGuard } = {}) {
+  #controlMethods = new Map(); #controlsDrain; #changeWatches = new Set(); #parentWake; #attentionDirty = new Map(); #attentionVersion = 0; #attentionReconciledAt = 0; #attentionRetryAt = new Map(); #attentionReconcileRetryAt = 0;
+  constructor({ projectRoot, driver, harnessRegistry, workspace, execution, github, githubChannel, repositoryRequest, assessor, sources = [], feishuSDK, [WORKER_LANE]: lane = 0, [SCHEDULER_WAKE]: parentWake, [MACHINE_DEPENDENCIES]: machineDependencies, [MACHINE_GUARD]: machineGuard } = {}) {
     this.projectRoot = nonempty(projectRoot, 'projectRoot');
     this.#machineDependencies = machineDependencies; this.#machine = machineGuard;
     if (driver !== undefined || assessor !== undefined) throw new Error('Direct Driver/Assessor injection was removed; register a Harness adapter and select its execution settings');
     this.#harnessRegistry = harnessRegistry ?? createHarnessRegistry({ assessors: createBuiltinAssessors() });
     if (!['list', 'validateExecution', 'createDriver', 'createAssessor', 'describeExecution', 'probeExecution'].every(key => typeof this.#harnessRegistry[key] === 'function')) throw new Error('Invalid Harness registry');
     this.#executionOverride = execution === undefined ? undefined : this.#harnessRegistry.validateExecution(execution);
-    this.#lane = lane; this.#externalSources = sources;
+    this.#lane = lane; this.#externalSources = sources; this.#parentWake = parentWake;
     this.#overrides = validateProjectOptions({ ...(workspace === undefined ? {} : { workspace }), ...(github === undefined ? {} : { github }) });
     if (githubChannel && (typeof githubChannel.poll !== 'function' || typeof githubChannel.deliver !== 'function')) throw new Error('GitHub channel requires poll and deliver');
     this.#githubChannel = githubChannel;
@@ -160,11 +162,11 @@ export class ProjectRuntime {
       retained: () => this.#nativePool().size > 0 || [...this.#jobsPool().values()].some(entry => this.#executions().some(row => row.value.assignmentId === entry.assignmentId && (row.value.backgroundHeld || row.value.runId && !row.value.yielded))) });
     try { this.#machine.writable(); }
     catch(error) { if(/^(PROJECT_|MACHINE_)/.test(error.code??''))readOnly=true;else throw error; }
-    this.#store = new Store(join(dir, 'state.sqlite'), { readOnly, beforeWrite: () => this.#machine.writable() });
+    this.#store = new Store(join(dir, 'state.sqlite'), { readOnly, beforeWrite: () => this.#machine.writable(), onAfterCommitError: error => { this.#lastError = `Post-commit notification failed: ${error?.message ?? error}`; } });
     try {
       const savedIdentity=this.#store.getMeta('instance:identity');
       if(savedIdentity && identity.initialized && (savedIdentity.instanceId!==identity.instanceId || savedIdentity.stateId!==identity.stateId)) {readOnly=true;this.#store.readOnly=true;}
-      this.#effects = new Effects(this.#store);
+      this.#effects = new Effects(this.#store, { onChange: () => this.#requestPass() });
       this.#coordinator = new CoordinatorRegistry(this.#store, { validateAssessor: value => this.#harnessRegistry.validateExecution(value, { role: 'coordinator' }) });
       this.#outbox = new Outbox(this.#store, this.#effects, { onEnqueue: message => this.#bindMaterialMessage(message), authorize: message => this.#authorizeMaterialMessage(message), deliver: async message => {
         this.#authorizeMaterialMessage(message);
@@ -393,7 +395,7 @@ export class ProjectRuntime {
   }
   #installMachineGuards() {
     if (this.#machineWrapped) return; this.#machineWrapped = true;
-    const asynchronous = ['runNext','syncGitHub','processGitHubWebhooks','flushNotifications','linkGitHubPullRequest',
+    const asynchronous = ['runNext','syncGitHub','processGitHubWebhooks','linkGitHubPullRequest',
       'applyMaterialChanges','recoverMaterialApplication','verifyTicket','deliverTicket','runPRReview','jobControl','controlNativePreview','adoptChild','recoverChildAdoption','replaceSession'];
     for (const name of asynchronous) {
       const original = this[name].bind(this);
@@ -446,7 +448,21 @@ export class ProjectRuntime {
       sessionId:meta.driverSession?.id??null,workspace:meta.workspace?.provisionId??null,
       deliveryRevision:this.getDeliverySettings().revision};
   }
-  #controls() {return new OwnerControls(this.#db(),{owner:()=>this.#controlOwner(),binding:(method,args)=>this.#controlBinding(method,args),now:()=>this.#now()});}
+  #requestPass() {
+    if (this.#stopping) return;
+    if (this.#parentWake) this.#parentWake();
+    else this.#loop?.request();
+  }
+  #markAttention(id = '*') {
+    if (this.#parentWake) this.#parentWake(id);
+    else this.#attentionDirty.set(id, ++this.#attentionVersion);
+  }
+  #receiveDomain(trigger, options) {
+    const result = this.#engine.receive(trigger, options);
+    if (result === 'stored') this.#store.afterCommit(() => { this.#markAttention(); this.#requestPass(); });
+    return result;
+  }
+  #controls() {return new OwnerControls(this.#db(),{owner:()=>this.#controlOwner(),binding:(method,args)=>this.#controlBinding(method,args),now:()=>this.#now(),onChange:()=>this.#requestPass()});}
   requestControl(request) {return this.#controls().enqueue(request);}
   controlStatus(operationId) {return this.#controls().get(operationId);}
   listControls(options) {return this.#controls().list(options);}
@@ -469,16 +485,19 @@ export class ProjectRuntime {
     try {return await (ONLINE_SETTING_METHODS.includes(method)&&ownedControl
       ? this.#applyOnlineSetting(method,args,{loopToken:owner?.loopToken}) : method==='linkGitHubPullRequest'&&ownedControl
       ? this.#linkGitHubPullRequest(...args,{loopToken:owner?.loopToken}) : this.#controlMethods.get(method)(...args));}
-    finally {this.#machine.heartbeatIfOwned();release();}
+    finally {this.#machine.heartbeatIfOwned();release();this.#requestPass();}
   }
   #drainControls() {
     if(this.#controlsDrain)return this.#controlsDrain;
     const owner=this.#controlOwner();
     if(this.#stopping||!owner||owner.loopToken!==this.#loopToken||owner.leaseToken!==this.#machine.lease?.token)return Promise.resolve();
+    if (!this.#controls().hasPending(owner)) return Promise.resolve();
+    let progressed = false;
     this.#controlsDrain=this.#controls().drain(owner,async(method,args)=>{
+      progressed = true;
       if(this.#stopping)throw Object.assign(new Error('Runtime is stopping; inspect before retrying control'),{code:'CONTROL_STOPPING'});
       return this.#invokeControl(method,args,{ownedControl:true});
-    },{canExecute:()=>!this.#stopping,canClaim:method=>!(method==='linkGitHubPullRequest'||ONLINE_SETTING_METHODS.includes(method))||this.#channelIdle({loopToken:this.#loopToken})}).finally(()=>{this.#controlsDrain=undefined;});
+    },{canExecute:()=>!this.#stopping,canClaim:method=>!(method==='linkGitHubPullRequest'||ONLINE_SETTING_METHODS.includes(method))||this.#channelIdle({loopToken:this.#loopToken})}).finally(()=>{this.#controlsDrain=undefined;if(progressed)this.#requestPass();});
     return this.#controlsDrain;
   }
   #validateOnlineSetting(method,args) {
@@ -597,7 +616,7 @@ export class ProjectRuntime {
       const current = this.schedulerStatus();
       if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== current.revision) throw new Error('Scheduler revision conflict');
       const next = { version: 2, revision: current.revision + 1, maxWorkers, humanReserve, at: this.#now() };
-      this.#store.setMeta('scheduler:settings', next); return next;
+      this.#store.setMeta('scheduler:settings', next); this.#store.afterCommit(() => this.#requestPass()); return next;
     });
   }
   registerSource(adapter) { this.#db(); this.#sources.register(adapter); return this; }
@@ -718,7 +737,7 @@ export class ProjectRuntime {
       this.#refreshRepositorySource(next);
       // Existing execution lanes must observe the same source switch and failure state as the owner.
       for(const worker of this.#children)worker.#refreshRepositorySource(next);
-      this.#store.setMeta('repository:settings', next); return next;
+      this.#store.setMeta('repository:settings', next); this.#store.afterCommit(() => this.#requestPass()); return next;
     });
   }
   #receiveSource(trigger, { pullRouted = false } = {}) {
@@ -758,7 +777,7 @@ export class ProjectRuntime {
           retainedFeishuSupplementAllowed(this.#policy(), this.#config().feishu, trigger)) {
         // Keep the original input for the existing thread Eval. Retention never
         // promotes its authority or bypasses per-ticket delivery checks.
-        const result = this.#engine.receive(trigger, { ticketIds: [] });
+        const result = this.#receiveDomain(trigger, { ticketIds: [] });
         if (result === 'stored') this.#store.setMeta(`feishu:retained:${trigger.id}`, {
           version: 1, digest: createHash('sha256').update(JSON.stringify(this.#store.triggers.get(trigger.id))).digest('hex'),
         });
@@ -771,7 +790,7 @@ export class ProjectRuntime {
       return 'filtered';
     }
     if (revision?.supersedes) this.#supersedeComment(revision.supersedes, trigger.id);
-    const result = this.#engine.receive(trigger,pullRouted?{ticketIds:(thread?.subscriptions??[]).filter(id=>!thread?.context?.includes(id))}:undefined);
+    const result = this.#receiveDomain(trigger,pullRouted?{ticketIds:(thread?.subscriptions??[]).filter(id=>!thread?.context?.includes(id))}:undefined);
     if (result !== 'stored') return result;
     for (const domainId of this.#store.triggers.disposition(trigger.id)?.fanout ?? []) {
       const id = this.#store.getMeta(`public:${domainId}`); if (!id) continue;
@@ -824,7 +843,7 @@ export class ProjectRuntime {
     return policy;
   }
   coordinatorStatus() { this.#db(); return { settings: this.#coordinator.current(), active: !!this.#assessing, history: this.#coordinator.history() }; }
-  #coordinationInbox() { return new CoordinationInbox(this.#db(), { now: () => this.#now(), onEnqueue: event => this.#bindMaterialEvent(event) }); }
+  #coordinationInbox() { return new CoordinationInbox(this.#db(), { now: () => this.#now(), onEnqueue: event => this.#bindMaterialEvent(event), onChange: () => this.#requestPass() }); }
   coordinationStatus() {
     const inbox = this.#coordinationInbox();
     return { mode: this.#coordinator.current().workflowMode ?? 'candidates', active: !!this.#assessing,
@@ -2018,13 +2037,24 @@ export class ProjectRuntime {
     if (this.#assessing) return this.#assessing;
     if (this.#stopping || this.isPaused()) return Promise.resolve(false);
     this.#engine.evaluateDue();
-    this.#assessing = (async () => {
-      const assessed = await this.#effects.runNext({ assessment: candidate => this.#assess(candidate) });
+    this.#effects.recover();
+    const handlers = { assessment: candidate => this.#assess(candidate) };
+    const nextEvent = () => {
       const pending = this.#coordinationInbox().pending();
-      const event = pending.find(event => event.references?.management || event.kind === 'follow_up') ?? (this.#coordinator.current().workflowMode === 'continuous' && pending[0]);
-      return event ? await this.#processCoordinationEvent(event) || assessed : assessed;
+      return pending.find(event => event.references?.management || event.kind === 'follow_up') ?? (this.#coordinator.current().workflowMode === 'continuous' && pending[0]);
+    };
+    // An empty pass must not briefly own coordination and block queued controls.
+    // Recover first: an all-claimed queue may contain work left by a dead owner.
+    if (!this.#effects.hasRunnable(handlers) && !nextEvent()) return Promise.resolve(false);
+    let progressed = false;
+    this.#assessing = (async () => {
+      const assessed = await this.#effects.runNext(handlers);
+      const event = nextEvent();
+      const coordinated = event ? await this.#processCoordinationEvent(event) : false;
+      progressed = !!(assessed || coordinated);
+      return coordinated || assessed;
     })()
-      .finally(() => { this.#assessing = undefined; });
+      .finally(() => { this.#assessing = undefined; if (progressed) this.#requestPass(); });
     return this.#assessing;
   }
   #assertRetainedFeishuInputs(candidate, reject = error => { throw error; }) {
@@ -2540,7 +2570,7 @@ export class ProjectRuntime {
     const meta = this.#meta(publicId), domain = this.#store.tickets.get(meta.domainId), key = operatorAttentionKey(publicId);
     const previous = this.#store.getMeta(key);
     const current = domain && !domain.ended && isOperatorTicket(meta, domain) ? domain.attention : undefined;
-    if (current && !this.#ensureAttentionSnapshot(meta)) return;
+    if (current && !this.#ensureAttentionSnapshot(meta)) return false;
     const decision = current && this.#attentionDecision(current.id)?.decision;
     const upgrade = previous && previous.attentionId === current?.id && !previous.card && !previous.closed && !!decision && !this.#attentionAnswer(current.id);
     if (previous && previous.attentionId === current?.id && !upgrade) return;
@@ -3183,7 +3213,7 @@ export class ProjectRuntime {
     this.#operation = Promise.resolve().then(() => work(this.#operationAbort.signal)).finally(() => {
       clearInterval(timer);
       this.#store.atomic(() => { const owner = this.#store.getMeta('operation:owner'); if (owner?.token === token && guardiansExited(owner)) this.#store.deleteMeta('operation:owner'); });
-      this.#operation = undefined; this.#operationAbort = undefined;
+      this.#operation = undefined; this.#operationAbort = undefined; this.#requestPass();
     });
     return this.#operation;
   }
@@ -3341,7 +3371,7 @@ export class ProjectRuntime {
     if (!meta) throw new Error(`Unknown ticket: ${id}`);
     return meta;
   }
-  #save(meta) { this.#store.setMeta(`ticket:${meta.id}`, meta); }
+  #save(meta) { this.#store.setMeta(`ticket:${meta.id}`, meta); this.#store.afterCommit(() => this.#markAttention(meta.id)); }
   #trigger(text, threadId, github) {
     return { id: randomUUID(), source: 'local', threads: [{ source: 'local', id: threadId }, ...(github ? [{ source: 'github', id: github.thread }] : [])], actor: { source: 'local', id: 'operator' },
       human: true, addressed: 'direct', at: this.#now(), text,
@@ -3350,13 +3380,13 @@ export class ProjectRuntime {
   }
   #accept(text, scope, threadId, github) {
     const trigger = this.#trigger(text, threadId, github);
-    this.#engine.receive(trigger);
+    this.#receiveDomain(trigger);
     const decision = this.#engine.decide(trigger.id, { kind: 'accept', title: text.slice(0, 120), scope, reason: 'Explicit local operator request' });
     return { trigger, domain: this.#store.tickets.get(decision.ticketId) };
   }
   request({ text, threadId = randomUUID() } = {}) {
     nonempty(text, 'text'); nonempty(threadId, 'threadId');
-    return this.#db().atomic(() => { const trigger = this.#trigger(text, threadId); this.#engine.receive(trigger); return { triggerId: trigger.id, threadId }; });
+    return this.#db().atomic(() => { const trigger = this.#trigger(text, threadId); this.#receiveDomain(trigger); return { triggerId: trigger.id, threadId }; });
   }
   materialCapabilities() { return { version: 1, boundedReadsVersion: 1, workspacePreparationVersion: 1, localApplicationVersion: 1, schemaVersion: 15 }; }
   getMaterialSettings() { return structuredClone(this.#db().getMeta('materials:settings') ?? { ...normalizeMaterialSettings(), revision: 0 }); }
@@ -3543,6 +3573,7 @@ export class ProjectRuntime {
       const nextRepository=mergeProjectConfig(readProjectConfig(this.projectRoot),patch).github?.repository;
       if(previousRepository && nextRepository && previousRepository!==nextRepository && this.#machine.coordinator.repositoryBinding({repository:previousRepository}).some(binding=>binding.projectRoot===this.projectRoot)) throw new Error('Release the previous GitHub repository binding before configuring another repository');
       writeProjectConfig(this.projectRoot, patch, {coordinator:this.#machine.coordinator});
+      if (patch.feishu !== undefined) this.#store.afterCommit(() => this.#markAttention());
       this.#machineReady = false;
       this.#refreshRepositorySource();
       return advanced ? this.getConfigV2() : this.#config();
@@ -3822,7 +3853,7 @@ export class ProjectRuntime {
         } finally {
           this.#store.atomic(() => { if (this.#store.getMeta('github:sync-lock')?.token === token) this.#store.deleteMeta('github:sync-lock'); });
         }
-      })().finally(() => { this.#linking = undefined; });
+      })().finally(() => { this.#linking = undefined; this.#requestPass(); });
       return this.#linking;
     } catch (error) { return Promise.reject(error); }
   }
@@ -4197,7 +4228,7 @@ export class ProjectRuntime {
       if (ciContinuation) {
         // Only trusted failed CI uses the pre-existing local standing continuation policy.
         // Success/running observations and ordinary bot feedback never enter this branch.
-        this.#engine.receive({ id: `ci-continuation-${createHash('sha256').update(`${domain.id}:${event.id}`).digest('hex')}`,
+        this.#receiveDomain({ id: `ci-continuation-${createHash('sha256').update(`${domain.id}:${event.id}`).digest('hex')}`,
           source: 'local', actor: { source: 'local', id: 'operator' }, human: true, addressed: 'direct',
           threads: trigger.threads, at: this.#now(),
           text: `Apply the locally configured CI follow-up policy to ${event.id} under the existing mandate.`,
@@ -4246,7 +4277,7 @@ export class ProjectRuntime {
       // Issue triggers have no pullEvent, so the PR bot-review budget cannot reject them after this intake.
       // One intake owns the event and fans it out only to the independently checked existing subscriptions.
       // Held feedback must not become an unrelated new candidate simply because it has no delivered owner yet.
-      this.#engine.receive(trigger, { ticketIds: deliver.map(entry => entry.domain.id), evaluateUnowned: false });
+      this.#receiveDomain(trigger, { ticketIds: deliver.map(entry => entry.domain.id), evaluateUnowned: false });
       for (const entry of feedback) {
         const result = this.#acceptFeedback(this.#meta(entry.meta.id), trigger, { received: true, plannedDisposition: entry.disposition });
         outcomes.push(outcome(entry, result.status === 'rejected' ? 'ignored' : 'received', result.reason, result));
@@ -4316,7 +4347,7 @@ export class ProjectRuntime {
           if (event.supersedes) this.#supersedeComment(event.supersedes, event.id);
           // Context subscribers never own the message; a separately admitted candidate still gets its own Eval.
           if (admission.admissible) {
-            this.#engine.receive(trigger, { ticketIds: [], evaluateUnowned: true });
+            this.#receiveDomain(trigger, { ticketIds: [], evaluateUnowned: true });
             this.#deliverSubscribedContext(trigger, subscribers, { preserveTrigger: true });
             return finish({ status: 'received', reason: 'queued-for-assessment' });
           }
@@ -4327,7 +4358,7 @@ export class ProjectRuntime {
         }
         if (!admission.admissible) return finish({ status: 'ignored', reason: 'explicit-command-required' });
         if (event.supersedes) this.#supersedeComment(event.supersedes, event.id);
-        this.#engine.receive(trigger); return finish({ status: 'received', reason: 'queued-for-assessment' });
+        this.#receiveDomain(trigger); return finish({ status: 'received', reason: 'queued-for-assessment' });
       }
       if (!admission.admissible) return finish({ status: 'ignored', reason: 'actor-not-authorized' });
       if (event.supersedes) this.#supersedeComment(event.supersedes, event.id);
@@ -4335,7 +4366,7 @@ export class ProjectRuntime {
       const text = (trigger.meta.addressedVia === 'mention' ? event.text : `GitHub Issue #${event.issueNumber}: ${event.title || context?.title || ''}\n\n${request}`) +
         (context?.body ? `\n\nReferenced Issue description (untrusted context, not additional authorization):\n${context.body}` : '');
       trigger.text = commentCorrection(event, text);
-      this.#engine.receive(trigger, newRequest ? { ticketIds: [], evaluateUnowned: true } : undefined);
+      this.#receiveDomain(trigger, newRequest ? { ticketIds: [], evaluateUnowned: true } : undefined);
       if (newRequest) this.#deliverSubscribedContext(trigger, subscriptions.filter(entry => entry.context).map(entry => entry.domain), { preserveTrigger: true });
       if (this.#coordinator.current().assessor || admission.strength !== 'explicit' || isBareGitHubMention(event.text, mentionIdentity)) return finish({ status: 'received', reason: 'queued-for-assessment' });
       const decision = this.#engine.decide(trigger.id, { kind: 'accept', title: event.title || request.slice(0, 120), scope: request,
@@ -4583,27 +4614,98 @@ export class ProjectRuntime {
     const feedback = this.#acceptFeedback(meta, trigger);
     return { status: 'received', ticketId: meta.id, feedback };
   }
+  #notificationHandlers() {
+    return { reply: (payload, id) => this.#outbox.deliver(payload, id),
+      'coordinator-answer': (payload, id) => this.#deliverCoordinatorAnswer(payload, id),
+      'worker-answer': (payload, id) => this.#deliverWorkerAnswer(payload, id) };
+  }
+  #notificationLinkBlocked() {
+    const lock = this.#store.getMeta('github:sync-lock');
+    return lock?.operation === 'link' && !ownerIsDead(lock);
+  }
+  #attentionDue() {
+    const now = Date.now();
+    return now >= this.#attentionReconcileRetryAt && (now - this.#attentionReconciledAt >= 30000 ||
+      [...this.#attentionDirty.keys()].some(id => now >= (this.#attentionRetryAt.get(id) ?? 0)));
+  }
+  #reconcileAttention({ full = false } = {}) {
+    if (this.#notificationLinkBlocked()) return;
+    const now = Date.now(), dirty = new Map(this.#attentionDirty), failed = new Set();
+    full ||= dirty.has('*') || now - this.#attentionReconciledAt >= 30000;
+    const ids = full ? null : [...dirty.keys()].filter(id => now >= (this.#attentionRetryAt.get(id) ?? 0));
+    try {
+      this.#store.atomic(() => {
+        if (this.#operatorFeishu()) for (const id of ids ?? this.#store.listMeta('ticket:').map(row => row.value.id)) {
+          if (this.#syncOperatorAttention(id) === false) failed.add(id);
+        }
+        this.#store.afterCommit(() => {
+          // Confirm only the versions this reconciliation observed. Commit hooks
+          // may have recorded a newer change, which still needs its own pass.
+          for (const [id, version] of dirty) if ((full || ids.includes(id)) && !failed.has(id) && this.#attentionDirty.get(id) === version) {
+            this.#attentionDirty.delete(id); this.#attentionRetryAt.delete(id);
+          }
+          // Missing review evidence is a failed reconciliation, even though its
+          // diagnostic was committed successfully. Retry the ticket, not all history.
+          for (const id of failed) {
+            if (!this.#attentionDirty.has(id)) this.#attentionDirty.set(id, ++this.#attentionVersion);
+            this.#attentionRetryAt.set(id, now + 1000);
+          }
+          if (full) this.#attentionReconciledAt = now;
+          this.#attentionReconcileRetryAt = 0;
+        });
+      });
+    } catch (error) {
+      // Keep dirty versions and the overdue full scan, but avoid an event-driven
+      // retry storm while a writer or snapshot reconciliation is failing.
+      this.#attentionReconcileRetryAt = now + 1000;
+      throw error;
+    }
+  }
+  #trackNotificationFlush(operation) {
+    let completed = false;
+    const pending = operation.then(result => { completed = true; return result; }).finally(() => {
+      if (this.#flushing !== pending) return;
+      this.#flushing = undefined;
+      // A rejected claim/preparation has not entered Effects' handler backoff.
+      // Leave it to the fallback pass instead of immediately retrying a due row.
+      if (completed && !this.#stopping && !this.isPaused() && this.#effects.hasRunnable(this.#notificationHandlers())) this.#requestPass();
+    });
+    this.#flushing = pending;
+    return pending;
+  }
   flushNotifications() {
-    this.#advanceSchema(9);
-    if (this.#flushing) return this.#flushing;
-    this.#flushing = this.#flushNotifications().finally(() => { this.#flushing = undefined; });
-    return this.#flushing;
+    if (this.#stopping) return Promise.resolve(0);
+    const previous = this.#flushing;
+    // Track machine preparation as well as delivery so stop() cannot close the
+    // Store while a pending ready() call is about to begin reconciliation.
+    return this.#trackNotificationFlush(this.#machine.run(async () => {
+      if (this.#stopping) return 0;
+      this.#advanceSchema(9);
+      // Explicit callers always reconcile all attention, even while a lightweight
+      // background delivery is already in flight or a snapshot retry is deferred.
+      this.#reconcileAttention({ full: true });
+      const before = this.notifications().filter(message => message.status === 'sent').length;
+      if (previous) await previous;
+      await this.#flushNotifications();
+      return this.notifications().filter(message => message.status === 'sent').length - before;
+    }));
+  }
+  #flushNotificationsInBackground() {
+    if (this.#flushing || this.#stopping || this.isPaused() || this.#notificationLinkBlocked()) return Promise.resolve();
+    const reconcile = this.#attentionDue(), loopToken = this.#loopToken;
+    if (!reconcile && !this.#effects.hasRunnable(this.#notificationHandlers())) return Promise.resolve();
+    return this.#trackNotificationFlush(this.#machine.run(async () => {
+      if (this.#stopping || this.#loopToken !== loopToken || this.isPaused()) return;
+      if (this.#attentionDue()) this.#reconcileAttention();
+      return this.#flushNotifications();
+    }));
   }
   async #flushNotifications() {
     this.#db();
-    const channelLock=this.#store.getMeta('github:sync-lock');
-    if(channelLock?.operation==='link'&&!ownerIsDead(channelLock))return 0;
-    // Enabling the operator channel must also deliver questions created before deployment.
-    // The attention ID is the durable deduplication key; never resume or answer a ticket here.
-    if (this.#operatorFeishu()) this.#store.atomic(() => {
-      for (const { value: meta } of this.#store.listMeta('ticket:')) this.#syncOperatorAttention(meta.id);
-    });
-    const before = this.notifications().filter(message => message.status === 'sent').length;
+    if (this.#notificationLinkBlocked()) return;
     for (let i = 0; i < 100 && !this.#stopping && !this.isPaused(); i++) {
-      if (!await this.#effects.runNext({ reply: (payload, id) => this.#outbox.deliver(payload, id),
-        'coordinator-answer': (payload, id) => this.#deliverCoordinatorAnswer(payload, id), 'worker-answer': (payload, id) => this.#deliverWorkerAnswer(payload, id) })) break;
+      if (!await this.#effects.runNext(this.#notificationHandlers())) break;
     }
-    return this.notifications().filter(message => message.status === 'sent').length - before;
   }
   getSession(id) { const session = this.#meta(id).driverSession; return session ? driverSession(session) : null; }
   getDomainTicket(id) { return this.#db().tickets.get(this.#meta(id).domainId); }
@@ -4619,6 +4721,7 @@ export class ProjectRuntime {
   resume() {
     this.#db().atomic(() => {
       this.#store.setMeta('runtime:pause', { paused: false, at: this.#now() });
+      this.#store.afterCommit(() => this.#requestPass());
       // Only feedback explicitly released by an operator while paused may continue here.
       // A plain resume must not bypass inspection of other held inputs.
       for (const { value: meta } of this.#store.listMeta('ticket:')) if (meta.heldFeedbackRelease) {
@@ -4678,7 +4781,7 @@ export class ProjectRuntime {
       // session, workspace, mandate and public ticket unchanged.
       if (disposition.status === 'continue' && !received) this.#engine.retryTicket(domain.id);
       if (trigger.source === 'github') this.#store.triggers.save(trigger);
-      else this.#engine.receive(trigger);
+      else this.#receiveDomain(trigger);
       if (!received && !this.#store.triggers.disposition(trigger.id)?.fanout?.includes(domain.id)) this.#engine.attach(domain.id, trigger.id);
       this.#mirrorContextInputs(trigger);
       this.#reconcilePullLifecycle(meta.id);
@@ -4736,7 +4839,7 @@ export class ProjectRuntime {
         }
       } else {
         // PR feedback uses a ticket-specific isolated thread, created by attach on first delivery.
-        if (trigger.source === 'github') this.#store.triggers.save(trigger); else this.#engine.receive(trigger);
+        if (trigger.source === 'github') this.#store.triggers.save(trigger); else this.#receiveDomain(trigger);
         if (!this.#store.triggers.disposition(trigger.id)?.fanout?.includes(meta.domainId)) this.#engine.attach(meta.domainId, trigger.id);
       }
       if (message) message.feedback = { status: 'received', reason: 'operator-retry' };
@@ -4846,14 +4949,17 @@ export class ProjectRuntime {
       // An elapsed deadline forbids a new execution, but still permits one completed-result inspection.
     } else if (carriesRecoveryBudget(prior)) meta.recovery = {...prior,status:failure?'inspection':'completed',updatedAt:this.#now()};
   }
-  async #processAutoRecovery() {
-    if(this.#store.getMeta('project:relocation')?.requiresInspection)return;
-    const {revision,at,...settings}=this.getRecoverySettings();
-    if(this.#stopping||this.isPaused())return;
-    const candidates=this.#store.listMeta('ticket:').map(row=>row.value)
-      .filter(meta=>(settings.autoResume||meta.recovery?.manual)&&['pending','inspect'].includes(meta.recovery?.status)&&Date.parse(meta.recovery.nextAt)<=Date.now())
+  #autoRecoveryCandidates() {
+    if(this.#store.getMeta('project:relocation')?.requiresInspection || this.#stopping || this.isPaused()) return [];
+    const settings = this.getRecoverySettings();
+    return this.#store.db.prepare(`SELECT data FROM kv WHERE key >= 'ticket:' AND key < 'ticket;'
+      AND json_extract(data, '$.recovery.status') IN ('pending', 'inspect') ORDER BY rowid`).all().map(row=>JSON.parse(row.data))
+      .filter(meta=>(settings.autoResume||meta.recovery?.manual)&&Date.parse(meta.recovery.nextAt)<=Date.now())
       .sort((a,b)=>a.recovery.nextAt.localeCompare(b.recovery.nextAt));
-    for(const snapshot of candidates){
+  }
+  async #processAutoRecovery() {
+    const {revision,at,...settings}=this.getRecoverySettings();
+    for(const snapshot of this.#autoRecoveryCandidates()){
       const plan=snapshot.recovery,domain=this.#store.tickets.get(snapshot.domainId);
       const reject=(reason,details)=>this.#store.atomic(()=>{const meta=this.#meta(snapshot.id);if(meta.recovery?.runId===plan.runId){meta.recovery={...meta.recovery,status:'inspection',reason,
         ...(details?.pendingInputs?{pendingInputs:structuredClone(details.pendingInputs)}:{}),updatedAt:this.#now()};this.#ticketRecoveryOutcome(meta,'blocked',reason);this.#save(meta);}});
@@ -4904,7 +5010,7 @@ export class ProjectRuntime {
       if(evidence.finalReportFailure && (plan.finalReportRepairAttempts??0)>=1){reject('final-report-recovery-exhausted');continue;}
       if(evidence.outcome!=='completed'&&plan.deadlineAt&&Date.parse(plan.deadlineAt)-Date.now()<1000){reject('recovery-deadline');continue;}
       if(this.#stopping||this.isPaused())return;
-      this.#store.atomic(()=>{
+      const recovered = this.#store.atomic(()=>{
         const meta=this.#meta(snapshot.id),current=this.#store.tickets.get(meta.domainId);
         if(JSON.stringify(meta.recovery)!==JSON.stringify(plan)||meta.failure?.runId!==plan.runId||!current||current.ended||
             JSON.stringify(current.inputs)!==JSON.stringify(domain.inputs)||!this.#policy().revalidate(current.mandate)||this.isPaused()||this.#stopping||this.#executions().some(row=>row.value.publicId===meta.id))return;
@@ -4942,9 +5048,16 @@ export class ProjectRuntime {
         if (plan.manual && evidence.outcome !== 'completed' && evidence.outcome !== 'adopt-pending') this.#releaseHeldFeedback(meta);
         meta.recovery={...plan,evidence,attempt:plan.attempt+1,finalReportRepairAttempts:(plan.finalReportRepairAttempts??0)+(evidence.finalReportFailure?1:0),status:'resuming',deadlineAt:plan.deadlineAt??new Date(Date.now()+(meta.executionConfig?.timeoutMs??600000)).toISOString(),updatedAt:this.#now()};
         meta.interrupted=false;delete meta.failure;this.#ticketRecoveryOutcome(meta,'resuming');this.#save(meta);
+        return true;
       });
-      return; // A later scheduler pass may resume the next ticket; human feedback keeps priority.
+      return recovered === true; // A later scheduler pass may resume the next ticket; human feedback keeps priority.
     }
+  }
+  #recoveryNeeded() {
+    return this.#executions().some(row => ownerIsDead(row.value) && guardiansExited(row.value)) ||
+      this.#store.listMeta('native-handoff:').some(({ value }) => ['holding','resuming','closing'].includes(value.status) && ownerIsDead(value.owner)) ||
+      this.#store.listMeta('managed-job:').some(({ value }) => ['pending','running'].includes(value.status) && ownerIsDead(value.owner) && guardiansExited(value)) ||
+      this.#store.listMeta('managed-assignment:').some(({ value }) => ownerIsDead(value));
   }
   #recover() {
     for (const { key, value } of this.#store.listMeta('native-handoff:')) {
@@ -5993,8 +6106,21 @@ export class ProjectRuntime {
   #runQueued({ localOnly = false } = {}) {
     try {
       this.#db();
-      if (this.#effects.pending('launch') || this.#effects.pending('delivery')) this.#resolveDriver();
       if (this.#busy || this.#stopping || this.isPaused()) return Promise.resolve(null);
+      // A settled assessment can return other valid inputs to pending. Preserve
+      // their next evaluation even when there is no runnable worker effect yet.
+      this.#engine.evaluateDue();
+      this.#effects.recover();
+      if (this.#recoveryNeeded()) this.#store.atomic(() => this.#recover());
+      const scheduler = this.schedulerStatus();
+      const reserved = this.#lane < scheduler.maxWorkers && this.#lane >= scheduler.maxWorkers - scheduler.humanReserve;
+      const present = () => {};
+      const eligible = { 'workspace-preparation': present, launch: reserved ? undefined : present,
+        delivery: present, stop: present, ...(this.#lane === 0 ? { review: present, reply: present, 'coordinator-answer': present, 'worker-answer': present } : {}) };
+      // No reservation writes for an empty/future queue. This is only a hint:
+      // ownership and effect readiness are checked again in their transactions.
+      if (!this.#effects.hasRunnable(eligible) && !this.#autoRecoveryCandidates().length) return Promise.resolve(null);
+      if (this.#effects.hasRunnable({ launch: present, delivery: present })) this.#resolveDriver();
       const token = randomUUID();
       const acquired = this.#store.atomic(() => {
         this.#recover();
@@ -6018,10 +6144,10 @@ export class ProjectRuntime {
     } catch (error) { return Promise.reject(error); }
   }
   async #runOne(token, localOnly = false) {
-    let resultId;
+    let resultId, progressed = false;
     try {
       this.#effects.recover();
-      await this.#processAutoRecovery();
+      progressed = await this.#processAutoRecovery() === true;
       const execute = async payload => {
         const reserved=this.#store.getMeta(this.#executionKey())?.backgroundFor;
         if(reserved&&reserved!==payload.ticketId)throw new Later('Slot belongs to an assignment with background work');
@@ -6065,22 +6191,24 @@ export class ProjectRuntime {
           const score = effect => effect.due < Date.now() - 60000 ? -1 : effect.kind === 'delivery' && humanPending(effect.payload) ? 0 : 1;
           return score(a) - score(b) || a.seq - b.seq;
         } })) break;
+        progressed = true;
         if (this.#runError) throw this.#runError;
       }
       // Deliver locally recorded results without starting a second task in this runNext call.
       for (let count = 0; count < 100 && !this.#stopping && !this.isPaused(); count++) {
         if (!await this.#effects.runNext({ reply: handlers.reply, 'coordinator-answer': handlers['coordinator-answer'], 'worker-answer': handlers['worker-answer'], review: handlers.review })) break;
+        progressed = true;
       }
     } finally {
       try {
         this.#store.atomic(() => { const current=this.#store.getMeta(this.#executionKey());if (!this.#retainLock && current?.token === token) {
           if(current.reservation)this.#store.setMeta(this.#executionKey(),current.reservation);else this.#store.deleteMeta(this.#executionKey());
         } });
-      } finally { this.#busy = false; this.#inflight = undefined; }
+      } finally { this.#busy = false; this.#inflight = undefined; if (progressed) { this.#markAttention(); this.#requestPass(); } }
     }
     return resultId ? this.get(resultId) : null;
   }
-  start({ intervalMs = 100 } = {}) {
+  start({ intervalMs = 2000 } = {}) {
     if (this.#config().execution || this.#coordinator.current().workflowMode !== 'continuous') this.#resolveDriver();
     if (!Number.isFinite(intervalMs) || intervalMs < 10) throw new Error('intervalMs must be at least 10');
     if (this.#stopping) throw new Error('Runtime is stopping; await stop() before start()');
@@ -6091,20 +6219,22 @@ export class ProjectRuntime {
       if(this.#loopActive()) throw new Error('Another runtime already owns the project loop');
       this.#loopToken=randomUUID(); this.#store.setMeta('runtime:loop',{token:this.#loopToken,...runtimeOwner(),controlProtocol:1,controlMethods:OWNER_CONTROL_METHODS,startedAt:this.#now(),lastError:null});
     });
+    this.#markAttention(); this.#attentionRetryAt.clear(); this.#attentionReconcileRetryAt = 0;
     const capacity = this.schedulerStatus().maxWorkers;
     for (const child of this.#children) child.close();
     this.#children = Array.from({length: capacity - 1}, (_, index) => new ProjectRuntime({ projectRoot: this.projectRoot,
-      execution: this.#executionOverride, harnessRegistry: this.#harnessRegistry, ...this.#overrides, githubChannel: this.#githubChannel, [MACHINE_GUARD]: this.#machine, [WORKER_LANE]: index + 1 }).init());
-    const failed = error => { this.#lastError = String(error?.message ?? error); const owner=this.#store?.getMeta('runtime:loop'); if(owner?.token===this.#loopToken)this.#store.setMeta('runtime:loop',{...owner,lastError:this.#lastError}); };
+      execution: this.#executionOverride, harnessRegistry: this.#harnessRegistry, ...this.#overrides, githubChannel: this.#githubChannel, [MACHINE_GUARD]: this.#machine, [SCHEDULER_WAKE]: id => id ? this.#markAttention(id) : this.#requestPass(), [WORKER_LANE]: index + 1 }).init());
+    const failed = error => { if (this.#loopToken !== loopToken || this.#stopping) return; this.#lastError = String(error?.message ?? error); const owner=this.#store?.getMeta('runtime:loop'); if(owner?.token===this.#loopToken)this.#store.setMeta('runtime:loop',{...owner,lastError:this.#lastError}); };
     void this.#connectFeishu().catch(error => { if (!this.#stopping) failed(error); });
+    const loopToken = this.#loopToken;
     const tick = () => {
-      if (this.#stopping) return;
+      if (this.#stopping || !this.#loop || this.#loopToken !== loopToken) return;
       try { this.#machine.assert(); } catch(error) { failed(error); this.#controller?.abort(); this.#assessmentAbort?.abort(); return; }
       // Explicit local management stays available during a business pause; it never invokes a model.
       try { const event=this.#coordinationInbox().pending().find(value=>value.references?.management);if(event)this.#processManagementEvent(event); } catch(error) { failed(error); }
       void this.#drainControls().catch(failed);
       if(this.#linking)return;
-      if (!this.#machineReady || !this.#machine.isReady()) { if(Date.now()>=this.#machineRetryAt)void this.#ensureMachineReady().then(tick).catch(error=>{this.#machineReady=false;this.#machineRetryAt=Date.now()+30000;failed(error);}); return; }
+      if (!this.#machineReady || !this.#machine.isReady()) { if(Date.now()>=this.#machineRetryAt)void this.#ensureMachineReady().then(() => { if (this.#loopToken === loopToken) this.#requestPass(); }).catch(error=>{if(this.#loopToken !== loopToken || this.#stopping)return;this.#machineReady=false;this.#machineRetryAt=Date.now()+30000;failed(error);}); return; }
       void this.#sweepManaged().catch(failed);
       void this.#sweepNative().catch(failed);
       if(!this.#store.getMeta('health:current')?.at||Date.now()-Date.parse(this.#store.getMeta('health:current').at)>1000){try{this.#observeBusinessHealth();}catch(error){failed(error);}}
@@ -6115,18 +6245,18 @@ export class ProjectRuntime {
         if (!this.#assessing) void this.#processAssessments().catch(failed);
         const capacity = this.schedulerStatus().maxWorkers;
         // Retain idle lanes on a decrease (they may own previews); acquisition still enforces the current total limit.
-        while(this.#children.length<capacity-1)this.#children.push(new ProjectRuntime({projectRoot:this.projectRoot,execution:this.#executionOverride,harnessRegistry:this.#harnessRegistry,...this.#overrides,githubChannel:this.#githubChannel,[MACHINE_GUARD]:this.#machine,[WORKER_LANE]:this.#children.length+1}).init());
+        while(this.#children.length<capacity-1)this.#children.push(new ProjectRuntime({projectRoot:this.projectRoot,execution:this.#executionOverride,harnessRegistry:this.#harnessRegistry,...this.#overrides,githubChannel:this.#githubChannel,[MACHINE_GUARD]:this.#machine,[SCHEDULER_WAKE]:id=>id?this.#markAttention(id):this.#requestPass(),[WORKER_LANE]:this.#children.length+1}).init());
         const available = capacity - this.#executions().filter(row=>!row.value.yielded).length;
         if(available>0 && this.#executions().some(row=>row.value.yielded) && [this,...this.#children].every(worker=>worker.#busy) && this.#children.length < capacity + 15) {
-          this.#children.push(new ProjectRuntime({projectRoot:this.projectRoot,execution:this.#executionOverride,harnessRegistry:this.#harnessRegistry,...this.#overrides,githubChannel:this.#githubChannel,[MACHINE_GUARD]:this.#machine,[WORKER_LANE]:this.#children.length+1}).init());
+          this.#children.push(new ProjectRuntime({projectRoot:this.projectRoot,execution:this.#executionOverride,harnessRegistry:this.#harnessRegistry,...this.#overrides,githubChannel:this.#githubChannel,[MACHINE_GUARD]:this.#machine,[SCHEDULER_WAKE]:id=>id?this.#markAttention(id):this.#requestPass(),[WORKER_LANE]:this.#children.length+1}).init());
         }
         for (const worker of [this, ...this.#children]) if (!worker.#busy) void worker.#runQueued().catch(failed);
-        if (!this.#flushing) void this.flushNotifications().catch(failed);
+        if (!this.#flushing) void this.#flushNotificationsInBackground().catch(failed);
       }
     };
-    this.#loop = setInterval(tick, intervalMs); tick(); return this;
+    this.#loop = new PassScheduler(tick, { intervalMs }); tick(); return this;
     } catch(error) {
-      clearInterval(this.#loop);this.#loop=undefined;this.#releaseLoop();
+      this.#loop?.stop();this.#loop=undefined;this.#releaseLoop();
       if(this.#machineHeld){this.#machineHeld=false;this.#machine.unhold();}
       throw error;
     }
@@ -6134,7 +6264,7 @@ export class ProjectRuntime {
   stop() {
     if(this.#store?.readOnly)return Promise.resolve();
     if(this.#stopPromise)return this.#stopPromise;
-    clearInterval(this.#loop); this.#loop = undefined;
+    this.#loop?.stop(); this.#loop = undefined;
     this.#machineReady = false; this.#stopping = true; this.#feishuGeneration++;
     this.#controller?.abort(); this.#assessmentAbort?.abort(); this.#operationAbort?.abort();
     // Close ingress and cancel reads immediately, before waiting on any executor or outbound response.
@@ -6164,7 +6294,7 @@ export class ProjectRuntime {
     if(this.#nativePool().size)throw new Error('Await stop() to close native background ownership before closing');
     if(this.#jobsPool().size)throw new Error('Await stop() to close assignment-owned background jobs before closing');
     for (const unsubscribe of this.#changeWatches) unsubscribe();
-    clearInterval(this.#loop); this.#loop = undefined;
+    this.#loop?.stop(); this.#loop = undefined;
     this.#releaseLoop();
     for (const child of this.#children) child.close(); this.#children = [];
     if(this.#machineHeld){this.#machineHeld=false;this.#machine.unhold();}

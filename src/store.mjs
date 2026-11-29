@@ -4,6 +4,22 @@ import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { inspectRuntimeOwner } from './runtime-owner.mjs';
 
+// Keep these predicates identical in the expression indexes and repository queries.
+// An explicit JSON null is still an evaluating value; only a missing property is
+// undefined. ended, on the other hand, uses JavaScript's falsy-value semantics.
+const THREAD_ACTIVE = "json_array_length(data, '$.pending') > 0 OR json_type(data, '$.evaluating') IS NOT NULL";
+const TICKET_OPEN = "json_type(data, '$.ended') IS NULL OR json_type(data, '$.ended') = 'null' OR json_extract(data, '$.ended') IN (0, '')";
+const TICKET_ACTIVE = "json_array_length(data, '$.undelivered') > 0 OR json_extract(data, '$.assignments[#-1].state') IN ('pending', 'running')";
+
+function prefixUpperBound(prefix) {
+  const points = Array.from(prefix);
+  for (let index = points.length - 1; index >= 0; index--) {
+    const point = points[index].codePointAt(0);
+    if (point < 0x10ffff) return points.slice(0, index).join('') + String.fromCodePoint(point === 0xd7ff ? 0xe000 : point + 1);
+  }
+  return null;
+}
+
 function validateBackup(path) {
   let backup;
   try {
@@ -37,8 +53,10 @@ function backupLegacy(db, path) {
 export class Store {
   #depth = 0;
   #savepoint = 0;
-  constructor(path, { beforeWrite, readOnly = false } = {}) {
-    this.path = path; this.beforeWrite = beforeWrite; this.readOnly = readOnly;
+  #commitCallbacks = [];
+  constructor(path, { beforeWrite, readOnly = false, onAfterCommitError } = {}) {
+    if (onAfterCommitError !== undefined && typeof onAfterCommitError !== 'function') throw new TypeError('onAfterCommitError must be a function');
+    this.path = path; this.beforeWrite = beforeWrite; this.readOnly = readOnly; this.onAfterCommitError = onAfterCommitError;
     if (!readOnly) assertDatabaseAvailable(path);
     this.db = new DatabaseSync(path, { readOnly });
     try {
@@ -71,6 +89,12 @@ export class Store {
         for (const table of ['triggers', 'dispositions', 'threads', 'tickets', 'decisions']) {
           this.db.exec(`CREATE TABLE IF NOT EXISTS domain_${table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
         }
+        this.db.exec(`CREATE INDEX IF NOT EXISTS effects_ready ON effects(kind, due, seq) WHERE token IS NULL AND cancelled = 0;
+          CREATE INDEX IF NOT EXISTS effects_claimed ON effects(seq) WHERE token IS NOT NULL;
+          CREATE INDEX IF NOT EXISTS domain_threads_active ON domain_threads((${THREAD_ACTIVE}));
+          CREATE INDEX IF NOT EXISTS domain_tickets_open ON domain_tickets((${TICKET_OPEN}));
+          CREATE INDEX IF NOT EXISTS domain_tickets_active ON domain_tickets((${TICKET_ACTIVE}));
+          CREATE INDEX IF NOT EXISTS domain_decisions_thread ON domain_decisions(json_extract(data, '$.threadKey'));`);
         this.db.exec(`PRAGMA user_version = ${Math.max(2, version)}`);
       });
       this.triggers = {
@@ -80,17 +104,19 @@ export class Store {
       this.threads = {
         get: id => this.#get('threads', id), save: value => this.#save('threads', value.key, value),
         list: () => this.#list('threads'),
-        active: () => this.threads.list().filter(value => value.pending.length > 0 || value.evaluating !== undefined),
+        active: () => this.#select('threads', `(${THREAD_ACTIVE}) = 1`),
       };
       this.tickets = {
         get: id => this.#get('tickets', id), save: value => this.#save('tickets', value.id, value),
         list: () => this.#list('tickets', true),
-        open: () => this.tickets.list().filter(value => !value.ended),
-        active: () => this.tickets.list().filter(value => value.undelivered.length > 0 || ['pending', 'running'].includes(value.assignments.at(-1)?.state ?? '')),
+        open: () => this.#select('tickets', `(${TICKET_OPEN}) = 1`, [], true),
+        active: () => this.#select('tickets', `(${TICKET_ACTIVE}) = 1`, [], true),
       };
       this.decisions = {
         get: id => this.#get('decisions', id), save: value => this.#save('decisions', value.id, value),
-        byThread: key => this.#list('decisions').filter(value => value.threadKey === key),
+        byThread: key => typeof key === 'string'
+          ? this.#select('decisions', "json_type(data, '$.threadKey') = 'text' AND json_extract(data, '$.threadKey') = ?", [key])
+          : this.#list('decisions').filter(value => value.threadKey === key),
       };
     } catch (error) { this.db.close(); throw error; }
   }
@@ -108,19 +134,45 @@ export class Store {
     const name = `transaction_${++this.#savepoint}`;
     this.db.exec(outer ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${name}`);
     this.#depth++;
+    const callbacks = [];
+    this.#commitCallbacks.push(callbacks);
+    let result;
     try {
       // Recheck after acquiring SQLite's writer lock. Maintenance establishes its
       // marker, then a writer barrier before taking its snapshot.
       this.assertWritable();
-      const result = fn();
+      result = fn();
       if (result && typeof result.then === 'function') throw new Error('Transactions must be synchronous');
       this.db.exec(outer ? 'COMMIT' : `RELEASE SAVEPOINT ${name}`);
-      return result;
     } catch (error) {
       if (outer) this.db.exec('ROLLBACK');
       else this.db.exec(`ROLLBACK TO SAVEPOINT ${name}; RELEASE SAVEPOINT ${name}`);
       throw error;
-    } finally { this.#depth--; }
+    } finally { this.#depth--; this.#commitCallbacks.pop(); }
+    // This is deliberately outside the rollback branch and after depth returns
+    // to its parent: notification failure must never imply a failed COMMIT.
+    if (outer) for (const callback of callbacks) this.#callAfterCommit(callback);
+    else for (const callback of callbacks) this.#commitCallbacks.at(-1).push(callback);
+    return result;
+  }
+  afterCommit(callback) {
+    if (typeof callback !== 'function') throw new TypeError('afterCommit callback must be a function');
+    if (this.inTransaction) this.#commitCallbacks.at(-1).push(callback);
+    else this.#callAfterCommit(callback);
+  }
+  #callAfterCommit(callback) {
+    try {
+      const result = callback();
+      if (result && typeof result.then === 'function') Promise.resolve(result).catch(error => this.#reportAfterCommitError(error));
+    } catch (error) { this.#reportAfterCommitError(error); }
+  }
+  #reportAfterCommitError(error) {
+    const warn = cause => { try { process.emitWarning(String(cause?.message ?? cause), { code: 'STORE_AFTER_COMMIT' }); } catch { /* Reporting cannot undo a committed transaction. */ } };
+    if (!this.onAfterCommitError) { warn(error); return; }
+    try {
+      const result = this.onAfterCommitError(error);
+      if (result && typeof result.then === 'function') Promise.resolve(result).catch(warn);
+    } catch (cause) { warn(cause); }
   }
   #get(table, id) {
     const row = this.db.prepare(`SELECT data FROM domain_${table} WHERE id = ?`).get(id);
@@ -134,6 +186,9 @@ export class Store {
   #list(table, reverse = false) {
     return this.db.prepare(`SELECT data FROM domain_${table} ORDER BY rowid ${reverse ? 'DESC' : 'ASC'}`).all().map(row => JSON.parse(row.data));
   }
+  #select(table, predicate, parameters = [], reverse = false) {
+    return this.db.prepare(`SELECT data FROM domain_${table} WHERE ${predicate} ORDER BY rowid ${reverse ? 'DESC' : 'ASC'}`).all(...parameters).map(row => JSON.parse(row.data));
+  }
   getMeta(key) {
     const row = this.db.prepare('SELECT data FROM kv WHERE key = ?').get(key);
     return row ? JSON.parse(row.data) : undefined;
@@ -145,8 +200,24 @@ export class Store {
   }
   deleteMeta(key) { if (!this.inTransaction) return this.atomic(() => this.deleteMeta(key)); this.assertWritable(); this.db.prepare('DELETE FROM kv WHERE key = ?').run(key); }
   listMeta(prefix = '') {
-    return this.db.prepare('SELECT key, data FROM kv ORDER BY rowid').all()
-      .filter(row => row.key.startsWith(prefix)).map(row => ({ key: row.key, value: JSON.parse(row.data) }));
+    // UTF-8 BINARY order supports an indexed literal prefix range. LIKE changes
+    // case/wildcard semantics. Preserve the old JS fallback for non-string or
+    // partial-surrogate prefixes that cannot be represented as a UTF-8 bound.
+    let rows;
+    if (typeof prefix !== 'string' || !prefix.isWellFormed()) {
+      rows = this.db.prepare('SELECT key, data FROM kv ORDER BY rowid').all().filter(row => row.key.startsWith(prefix));
+    } else if (!prefix) {
+      rows = this.db.prepare('SELECT key, data FROM kv ORDER BY rowid').all();
+    } else {
+      const end = prefixUpperBound(prefix);
+      rows = end === null
+        ? this.db.prepare('SELECT key, data FROM kv WHERE key >= ? COLLATE BINARY ORDER BY rowid').all(prefix)
+        : this.db.prepare('SELECT key, data FROM kv WHERE key >= ? COLLATE BINARY AND key < ? COLLATE BINARY ORDER BY rowid').all(prefix, end);
+      // Node 22's SQLite binding truncates returned TEXT at NUL. Preserve the
+      // original literal-prefix behavior for the keys actually exposed to JS.
+      rows = rows.filter(row => row.key.startsWith(prefix));
+    }
+    return rows.map(row => ({ key: row.key, value: JSON.parse(row.data) }));
   }
   legacyList() { return this.db.prepare('SELECT data FROM tickets ORDER BY rowid').all().map(row => JSON.parse(row.data)); }
   legacyGet(id) {
