@@ -2,7 +2,7 @@
 
 ## Current status
 
-The current source version is `0.15.0-alpha.19`, prepared for the `alpha` dist-tag. Its cross-project Feishu App ownership protection and conservative legacy compatibility changes are described in [the changelog](../CHANGELOG.md) and [Feishu App ownership](feishu-source.md#一个项目一个-app). Source preparation does not imply registry publication or deployment; verify npm and the matching GitHub Release separately.
+Version `0.15.0-alpha.20` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. Its separate execution-startup timeout and scheduling changes are described in [the changelog](../CHANGELOG.md) and [scheduling validation](scheduling-validation.md). The [publication record below](#0150-alpha20-publication) identifies the source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
 The first standalone release is `0.14.0-alpha.0`, intended for the `alpha` dist-tag. It is not a stable 1.0 release. The original implementation's version is retained rather than resetting history. The project is MIT-licensed; bundled upstream MIT notices must remain in every package.
 
@@ -25,7 +25,7 @@ The CI workflow performs the same preparation and retains an artifact. It cannot
 
 Update CHANGELOG, then use `npm version <exact-version> --no-git-tag-version` so package.json and package-lock.json agree. Keep prereleases on alpha/beta/rc as appropriate in publishConfig.tag; only a stable release uses latest. Run preparation, commit and push, and regenerate the final artifact from that commit. Do not reuse a version that already exists on npm.
 
-Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.19 npm run check:release` checks agreement for this candidate. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
+Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.20 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
 
 ## Trusted publishing from GitHub
 
@@ -34,7 +34,7 @@ All subsequent npm releases must use GitHub trusted publishing. Do not run local
 The release path is `.github/workflows/publish.yml` in `imjszhang/js-superagent`. It is explicitly dispatched on `main` with the expected package version:
 
 ```bash
-gh workflow run publish.yml --ref main -f version=0.15.0-alpha.19
+gh workflow run publish.yml --ref main -f version=<new-unpublished-version>
 ```
 
 Merge the version, changelog and implementation first. The workflow publishes only its own `GITHUB_SHA`, and the input must match that commit's package and lock version. Do not change checkout to an arbitrary tag or ref: npm provenance uses the workflow's original SHA/ref. Ordinary pushes, PRs and CI checks do not publish.
@@ -100,3 +100,27 @@ The first workflow attempt submitted successfully at 15:36:32 UTC, but npm proce
 ## 0.15.0-alpha.13 publication
 
 Published 2026-11-16 through the [trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/43799451460), successful on its first attempt, from clean source commit `55affb9350d9a6c6fdbc96f0e2cffe49de576367`. All 1,686 Node tests, both 154-test core/SQLite suites, declarations, upstream provenance and clean-package checks passed. The registry archive is byte-identical to the workflow artifact. A separate registry consumer verified CLI/SDK loading, material snapshots and persistent history; `npm audit signatures` verified the registry signature and provenance attestation. Provenance identifies this exact commit, repository, `publish.yml`, main ref and workflow run. The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.15.0-alpha.13) retain the archive and manifest. `alpha` points to alpha.13; historical `latest` remains alpha.0. Project deployment, original-ticket recovery and live-channel regression are recorded separately and are not implied by publication.
+
+## 0.15.0-alpha.20 publication
+
+Published 2026-11-29 through the [successful trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46220988410) from clean source commit [`4e798d4c6a385a7065fd52d6cadb7712fab2ff85`](https://github.com/imjszhang/js-superagent/commit/4e798d4c6a385a7065fd52d6cadb7712fab2ff85). At verification, `alpha` pointed to `0.15.0-alpha.20`; historical `latest` remained `0.14.0-alpha.0`.
+
+The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.15.0-alpha.20) retain the exact [npm archive](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.20/js-superagent-0.15.0-alpha.20.tgz) and [preparation manifest](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.20/manifest.json). The manifest records this source commit and `sourceDirty: false`. Its `published: false` field describes the preparation step; successful publication is independently established by the workflow and registry verification.
+
+| Published artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.15.0-alpha.20` |
+| Archive SHA-256 | `919b445911c50e448668997b7e7139bfcfd668bd46ce9ea1a107b20fb8f1cf60` |
+| Registry integrity | `sha512-boxy2Ko1+eTUs6CzPfYdZqX+5pv75Q7m2IZh9bIO0UhW/MJD0YLcUiL3GzvuIOYfQJmOGEx04NzrvMNRx7/Esw==` |
+| Manifest SHA-256 | `154cc6f34d262d9e136bac97ba2bc8ba9368372362bb7f649078d43e46a40229` |
+
+The registry archive, publishing workflow artifact, green PR CI artifact and final locally tested candidate were byte-identical. A separate clean consumer installed the exact registry version with lifecycle scripts disabled, verified the package-lock integrity and package manifest, and loaded both the SDK and CLI. `npm audit signatures --json` returned empty `invalid` and `missing` lists. The signed SLSA provenance identifies the same archive digest, repository, source commit, `.github/workflows/publish.yml` and `refs/heads/main`.
+
+Validation was kept separate by scope:
+
+- The publishing workflow passed **1,811 Node tests**, **154 core tests**, **154 SQLite tests**, build/declaration checks, upstream provenance and clean-package checks on Node 24.
+- The Store/Effects group passed **29/29** on the minimum supported Node **22.13.0**, including returned-key matching for embedded NUL characters. The same group passed on Node 24. This focused minimum-Node runtime check does not claim that the full runtime suite ran on Node 22.
+- The generic `js-superagent-skill` consumer passed **59/59**, including standard binding, actual `js-longrun@0.2.0-alpha.4` peer resolution, host references/facts and custom Harness execution/resume. After publication, [skill CI](https://github.com/imjszhang/js-superagent-skill/actions/runs/46220504900) installed the exact registry packages and passed all **59/59** on Node 22.13.0 with no skips. The generic suite does not import Collector business code.
+- The independent Collector acceptance passed **151/151** against the final candidate's identical bytes, including both native component contracts. Core collection was also checked without the skill or automation packages. These isolated checks do not establish live model execution, transcription, Flomo delivery or Feishu batch notification; deployment and real business acceptance remain consumer-owned records.
+
+Local filesystem-observer checks failed on both the candidate and its baseline on one host; the full release CI passed those checks. That host observation is retained as a local validation limit, not a failed publication or a claim that every local test passed. Scheduling behavior and bounded performance observations are detailed in [scheduling validation](scheduling-validation.md).

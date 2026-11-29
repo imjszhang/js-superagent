@@ -4,7 +4,7 @@
 
 支持通过注册表接入 Codex、DSH 和 Cursor 等执行端。状态保存在项目独立的 SQLite 数据库中；初始化不会自动启动执行或后台服务。
 
-当前源码版本为 **0.15.0-alpha.19**，增加“一项目一飞书 App”的跨项目占用保护，防止误配置后竞争消息；保留现有任务状态和稳定进程身份校验，见[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)及[进程身份与升级边界](docs/process-identity.md)。DSH `0.2.2-rc.5` 的适配与执行程序绑定要求继续见 [DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)，[宿主上下文、活跃工作与取消归因](docs/host-context.md)保持不变。源码版本不代表已发布或已部署；发布状态以 npm 与 GitHub Release 为准。
+当前版本 **0.15.0-alpha.20** 已于 2026-11-29 发布到 npm `alpha` 渠道，增加独立的执行端启动超时和提交后事件唤醒，减少空闲轮询的状态扫描与写入，见[调度验证](docs/scheduling-validation.md)和[正式发布记录](docs/releasing.md#0150-alpha20-publication)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。发布不会自动升级已部署项目或改变业务队列的处理间隔。
 
 ```bash
 git clone https://github.com/imjszhang/js-superagent.git

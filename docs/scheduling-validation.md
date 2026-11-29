@@ -12,6 +12,8 @@ The scheduler changes are generic runtime behavior. The core provenance remains 
 
 Targeted validation passed: 16 event/notification tests, 46 assessment-refresh tests, 15 Store tests, 19 Effects/owner tests, and 26 coordination/control tests. Full release checks and clean package integration are also required before publication; the release workflow and retained manifest identify the exact published source.
 
+The final alpha.20 publication completed those release checks: 1,811 Node tests and both 154-test core/SQLite suites passed. Exact archive identity, registry signatures/provenance and separate generic/consumer acceptance are recorded in the [publication record](releasing.md#0150-alpha20-publication).
+
 The Store/Effects compatibility group (`storage`, `store-queries`, `effects`) passed 29/29 on both the minimum supported Node 22.13.0 and Node 24.22.1. This includes NUL-containing metadata keys: SQL prefix results still apply literal matching to the strings returned by SQLite, preserving the earlier API behavior on Node 22.
 
 ## Empty runtime observation
