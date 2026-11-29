@@ -4,7 +4,7 @@
 
 支持通过注册表接入 Codex、DSH 和 Cursor 等执行端。状态保存在项目独立的 SQLite 数据库中；初始化不会自动启动执行或后台服务。
 
-当前版本 **0.15.0-alpha.20** 已于 2026-11-29 发布到 npm `alpha` 渠道，为 Codex 的 `thread/start` 和 `thread/resume` 请求增加独立启动超时，并通过提交后事件唤醒减少空闲轮询的状态扫描与写入，见[调度验证](docs/scheduling-validation.md)和[正式发布记录](docs/releasing.md#0150-alpha20-publication)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。发布不会自动升级已部署项目或改变业务队列的处理间隔。
+当前版本 **0.15.0-alpha.21** 已于 2026-11-29 发布到 npm `alpha` 渠道，新增可复用的[只读项目观察接口](docs/project-observer.md)：查询已有工单、宿主事实和安全配置摘要时，无需初始化执行运行时。文件事件用于加快观察，宿主仍须安排周期核对，并在项目状态或身份改变时关闭失效连接，见[状态变化提示](docs/state-watch.md)和[正式发布记录](docs/releasing.md#0150-alpha21-publication)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。发布不会自动升级已部署项目或改变业务队列的处理间隔。
 
 ```bash
 git clone https://github.com/imjszhang/js-superagent.git
@@ -113,7 +113,7 @@ node bin/js-superagent.mjs --project /absolute/path/to/project github webhook-st
 
 ## SDK
 
-仅持续查询已部署项目时使用 `openProjectObserver({ projectRoot })`，复用只读连接并保留宿主的周期核对；它不初始化、恢复或启动任务，见[只读观察合同](docs/project-observer.md)与[状态变化提示](docs/state-watch.md)。
+持续查询已有完整状态与身份绑定的项目时，先通过 `projectObserverCapabilities().version === 1` 确认能力，再使用 `openProjectObserver({ projectRoot })` 复用只读连接。它不初始化、恢复或启动任务，也不自带轮询；宿主负责周期核对、失效处理与关闭，显式写操作继续使用执行运行时。接口和 SQLite 文件协调边界见[只读观察合同](docs/project-observer.md)与[状态变化提示](docs/state-watch.md)。
 
 包安装后可以这样执行真实任务，沿用本机 Codex 登录，不复制凭据：
 
