@@ -16,6 +16,26 @@ js-superagent run
 
 SDK 使用 `createProjectAgent({projectRoot, execution:{driver:'codex-app-server'}})`。`createCodexAppServerDriver()` 是适配器工厂，不再通过 `createProjectAgent({driver})` 绕过注册表。配置与自定义适配器入口见 [Harness 接入](harnesses.md)。
 
+### 会话启动超时
+
+`thread/start` 和 `thread/resume` 可能包含模型预热，使用独立的 `startupTimeoutMs`，默认 120000 毫秒，可配置为 100–3600000 的整数。其他 RPC（包括 `initialize`、`config/read`、`turn/start` 和 `turn/steer`）仍限制为 30 秒。所有等待都受原有 `timeoutMs` 总执行时限与取消信号约束；增加启动预算不会延长整个回合，也不会自动重试失败请求。
+
+通过 `executor set <JSON文件> <revision>` 保存 Worker 配置，例如：
+
+```json
+{"driver":"codex-app-server","timeoutMs":600000,"startupTimeoutMs":180000}
+```
+
+协调者单独通过 `coordinator set <JSON文件> <revision>` 配置：
+
+```json
+{"assessor":{"driver":"codex-app-server","timeoutMs":240000,"startupTimeoutMs":180000}}
+```
+
+修改时保留部署现有的 `executable`、模型和工具设置，并按现有停止与修订检查流程保存。旧 Worker 工单仍固定其执行配置；确需采用新设置时先检查原生执行、作业和交付，再通过显式 `session replace` 选择 `adoptCurrentSettings:true`，保留历史与原授权。启动超时不证明业务已执行，也不证明业务没有副作用，须分别核对会话和业务回执。
+
+本改动通过本地 JSON-RPC 子进程验证超过 30 秒的启动／恢复、普通 RPC 仍超时、较短启动预算、总时限与取消后的进程清理；这些受控测试不等于真实模型或飞书接单验收。
+
 ## 执行与恢复
 
 Worker、子任务和协调者复用 app-server 连接管理。Worker 在工单工作区执行；协调者使用只读角色处理有限上下文，不继承 Worker 的修改权限。宿主统一负责工单、授权、验证和交付。

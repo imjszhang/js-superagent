@@ -51,6 +51,21 @@ test('static probe starts no work and coordinator keeps a separate role contract
   assert.throws(() => registry.validateExecution({ driver: 'codex-app-server' }, { role: 'untrusted' }), /Unknown Harness role/);
 });
 
+test('Codex startup timeout is bounded for workers and coordinators without accepting arbitrary options', () => {
+  const registry = createHarnessRegistry();
+  for (const role of ['worker', 'child', 'coordinator']) {
+    for (const startupTimeoutMs of [100, 120_000, 3_600_000]) {
+      const config = registry.validateExecution({ driver: 'codex-app-server', startupTimeoutMs }, { role });
+      assert.equal(config.startupTimeoutMs, startupTimeoutMs);
+    }
+    for (const startupTimeoutMs of [0, 99, 3_600_001, 123.5, '120000', null, NaN, Infinity]) {
+      assert.throws(() => registry.validateExecution({ driver: 'codex-app-server', startupTimeoutMs }, { role }), /startupTimeoutMs/);
+    }
+    assert.throws(() => registry.validateExecution({ driver: 'codex-app-server', startupTimeoutMs: 120_000, startupArgs: [] }, { role }), /Unsupported/);
+  }
+  assert.equal(registry.coordinatorExecution({ driver: 'codex-app-server', startupTimeoutMs: 240_000, enableManagedJobs: true }).startupTimeoutMs, 240_000);
+});
+
 test('versioned material requirements use the effective adapter mode and do not leak into coordinator settings', () => {
   const registry = createHarnessRegistry();
   const execution = { driver: 'dsh-sdk', model: 'test-model', permission: 'read-only', enableAgentTools: true, materialAccess: 'host-only',

@@ -7,7 +7,7 @@ import { createCodexAppServerDriver, createCodexAppServerAssessmentDriver } from
 import { projectStateDirectory } from '../../state-paths.mjs';
 export { createCodexAppServerDriver };
 
-const COMMON = ['executable', 'model', 'prompt', 'timeoutMs', 'killGraceMs', 'contextLimits'];
+const COMMON = ['executable', 'model', 'prompt', 'timeoutMs', 'startupTimeoutMs', 'killGraceMs', 'contextLimits'];
 function object(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new Error(`${label} must be a plain object`);
 }
@@ -21,12 +21,16 @@ function stripCoordinatorTools(execution) {
 }
 export function validateCoordinatorConfig(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('coordinator must be an object');
-  const allowed = ['driver', 'executable', 'model', 'timeoutMs', 'killGraceMs', 'prompt', 'contextLimits'];
+  const allowed = ['driver', 'executable', 'model', 'timeoutMs', 'startupTimeoutMs', 'killGraceMs', 'prompt', 'contextLimits'];
   for (const key of Object.keys(input)) if (!allowed.includes(key)) throw new Error(`Unsupported coordinator field: ${key}`);
   if (input.driver !== undefined && input.driver !== 'codex-app-server') throw new Error('coordinator.driver must be codex-app-server; legacy exec settings require migration');
   const result = { driver: 'codex-app-server', executable: text(input.executable ?? 'codex', 'coordinator executable', 4096),
     timeoutMs: input.timeoutMs ?? 120_000, killGraceMs: input.killGraceMs ?? 1000 };
   if (!Number.isSafeInteger(result.timeoutMs) || result.timeoutMs < 1000 || result.timeoutMs > 3_600_000) throw new Error('coordinator.timeoutMs must be 1000 to 3600000');
+  if (input.startupTimeoutMs !== undefined) {
+    if (!Number.isSafeInteger(input.startupTimeoutMs) || input.startupTimeoutMs < 100 || input.startupTimeoutMs > 3_600_000) throw new Error('coordinator.startupTimeoutMs must be 100 to 3600000');
+    result.startupTimeoutMs = input.startupTimeoutMs;
+  }
   if (!Number.isSafeInteger(result.killGraceMs) || result.killGraceMs < 1 || result.killGraceMs > 30_000) throw new Error('coordinator.killGraceMs must be 1 to 30000');
   if (input.model !== undefined) result.model = text(input.model, 'coordinator model', 256);
   if (input.contextLimits !== undefined) result.contextLimits = contextLimits(input.contextLimits);
@@ -71,7 +75,7 @@ export function createCodexAssessor(options = {}) {
 export const codexAppServerAdapter = {
   id: 'codex-app-server', version: '1', label: 'Codex', roles: ['worker', 'child', 'coordinator'],
   capabilities: { reportVersion: 2, structuredProgress: true, sessionResume: true, realtimeInput: true, inputAcknowledgements: true, backgroundTasks: true, subagents: true, agentTools: true, boundedContextVersion: 1 },
-  supervised: true, defaultExecutable: 'codex', settingsFields: [], preserveOnSave: ['executable'],
+  supervised: true, defaultExecutable: 'codex', settingsFields: ['startupTimeoutMs'], preserveOnSave: ['executable', 'startupTimeoutMs'],
   serviceLaunch(execution, processEnv = {}) {
     const environment = {};
     if (typeof processEnv.CODEX_HOME === 'string' && processEnv.CODEX_HOME) environment.CODEX_HOME = processEnv.CODEX_HOME;
