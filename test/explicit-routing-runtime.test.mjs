@@ -125,3 +125,9 @@ test('operator defer continues directly into assessment and only explicit manual
  assert.equal(renewed.budgetCycle.previousDeadlineAt,expired);assert.equal(renewed.budgetCycle.kind,'manual-reevaluation');assert.ok(Date.parse(renewed.deadlineAt)>Date.now());
  await f.runtime.runNext();assert.equal(f.runtime.list().length,1);assert.deepEqual(f.calls.map(item=>item.kind),['route','event','assess','assess']);assert.equal(f.calls.at(-1).input.deadlineAt,renewed.deadlineAt);
 });
+
+test('a human-stopped operator attachment is an authority refusal before read-set refresh',async t=>{
+ let f,target;f=fixture(t,input=>{input.readContext({resource:'tickets',recordId:target});f.runtime.cancel(target);return route(input,'attach',{ticketId:target});});f.configure();target=f.runtime.submit({text:'Existing work'}).id;
+ f.runtime.coordinate({id:'revoked-target',text:`Add this requested input to ${target}`});await f.runtime.runNext();
+ const event=f.runtime.coordinationStatus().events.find(item=>item.id==='revoked-target');assert.equal(event.status,'failed');assert.equal(event.failureKind,'inspection');assert.equal(event.lastConflict.resource,'target');assert.equal(event.lastConflict.retryable,false);assert.equal(f.runtime.list().length,1);
+});

@@ -9,6 +9,12 @@ export function routingConflict(resource, id, previousVersion, currentVersion) {
     code:'ROUTING_CONTEXT_CHANGED', failureKind:'stale',contextChange:{resource,id,previousVersion,currentVersion},
   });
 }
+export function routingDenied(resource,id,previousVersion=null,currentVersion=null) {
+  return Object.assign(new Error('Explicit routing authority is no longer current'),{
+    code:'ROUTING_AUTHORITY_CHANGED',failureKind:'authority',retryable:false,
+    contextChange:{resource,id,changeKind:'authority',previousVersion,currentVersion},
+  });
+}
 const fields=['kind','triggerId','ticketId','title','reason','read'];
 export const explicitRoutingSchema={type:'object',additionalProperties:false,required:fields,properties:{
   kind:{type:'string',enum:['accept','attach','stop','ignore','defer','read']},triggerId:{type:['string','null']},ticketId:{type:['string','null']},

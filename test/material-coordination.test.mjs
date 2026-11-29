@@ -388,3 +388,15 @@ for(const read of [false,true])test(`explicit routing ${read?'rejects changed di
  assert.equal(event.status,read?'pending':'completed');assert.equal(f.runtime.list().length,read?1:2);
  if(read)assert.equal(event.failureKind,'stale');else{const other=f.runtime.list().find(item=>item.id!==target);assert.deepEqual(f.store.getMeta(`ticket:${other.id}`).materialContextSources??[],[]);}
 });
+
+test('routing result reasons retain material provenance and become unavailable with their observed content',async t=>{
+ let f,target;f=fixture(t,{routeExplicit:async input=>{
+  const record=input.readContext({resource:'tickets',recordId:target});assert.ok(record.text.includes(secret));
+  return {kind:'ignore',triggerId:input.intent.triggerIds[0],ticketId:null,title:null,reason:secret,read:null};
+ }});target=f.submit().id;await f.runtime.runNext();f.runtime.coordinate({id:'material-reason',text:'Inspect the existing state without creating work'});await f.runtime.runNext();
+ assert.ok(f.store.getMeta('material-event:material-reason').ticketIds.includes(target));
+ writeFileSync(join(f.source,'notes.md'),'changed after the completed route');
+ f.runtime.configureCoordinator({routingMode:'legacy'},{expectedRevision:f.runtime.coordinatorStatus().settings.revision});
+ let inspected=false;f.setCallback(input=>{inspected=true;const previous=input.context.recentEvents.find(event=>event.id==='material-reason');assert.equal(previous.materialState,'stale');assert.equal(previous.summary,undefined);assert.ok(!JSON.stringify(input.context).includes(secret));return {summary:'Earlier content is no longer current',actions:[]};});
+ f.runtime.coordinate({id:'inspect-reason',text:'What happened before?'});await f.runtime.runNext();assert.ok(inspected);
+});

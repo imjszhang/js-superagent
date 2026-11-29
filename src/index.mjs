@@ -1,5 +1,5 @@
 import { createExecutionBudget } from './runtime/execution-budget.mjs';
-import { routingDigest, routingConflict, validateExplicitRoute } from './runtime/explicit-routing.mjs';
+import { routingDigest, routingConflict, routingDenied, validateExplicitRoute } from './runtime/explicit-routing.mjs';
 import { runtimeOwner, childOwners, registerChildOwner, inspectRuntimeOwner, sameRuntimeOwner, isCurrentRuntimeOwner, nativeGuardianOwners } from './runtime-owner.mjs';
 import {createAssessmentRecordView, ASSESSMENT_CONTEXT_UNAVAILABLE} from './runtime/assessment-records.mjs';
 import { assertMaterialDestination } from './materials.mjs';
@@ -1712,16 +1712,22 @@ export class ProjectRuntime {
     const phase=event.routing?.phase;
     if(event.routing?.version!==1 || phase!=='route')return false;
     if(assessor.explicitRoutingVersion!==1||typeof assessor.routeExplicit!=='function')throw new Error('Explicit routing capability unavailable');
-    if(!this.#recoveryOperatorAllowed(event)||!this.#projectFactsAllowed(event))throw new Error('Original operator authority is no longer configured');
+    if(!this.#recoveryOperatorAllowed(event)||!this.#projectFactsAllowed(event))throw routingDenied('authority',event.id);
     const authority=this.#explicitAuthority([event]),view=this.#explicitContext([event]);let active=true,callbackError;
     const budget=createExecutionBudget({deadlineAt:event.deadlineAt,signal:this.#assessmentAbort.signal,now:()=>Date.parse(this.#now())});
-    const check=(fn,completion)=>guard(owner=>{
+    const check=(fn,completion)=>{
+      const currentAuthority=this.#explicitAuthority([event]);
+      if(authority!==currentAuthority||!this.#recoveryOperatorAllowed(event))throw routingDenied('authority',event.id,authority,currentAuthority);
+      return guard(owner=>{
       const current=this.#coordinationInbox().get(event.id);
-      if(!active||current?.version!==event.version||current?.routing?.phase!==phase||current.status!=='pending')throw new Error('Stale coordinator routing phase');
+      if(!active||current?.version!==event.version||current?.routing?.phase!==phase||current.status!=='pending')throw routingConflict('event',event.id,routingDigest({version:event.version,generation:event.generation,phase}),routingDigest({version:current?.version,generation:current?.generation,phase:current?.routing?.phase}));
       if(completion&&!['read','defer'].includes(completion.kind))budget.checkResult(completion,'routing-commit');else budget.check('routing-callback');
-      if(authority!==this.#explicitAuthority([event])||!this.#recoveryOperatorAllowed(event))throw new Error('Original routing authority changed');
+      if(completion?.ticketId){
+        const target=this.#meta(completion.ticketId),domain=this.#store.tickets.get(target.domainId);
+        if(!this.#ticketRecoveryAuthority(target,domain,event)||!this.#policy().revalidate(domain.mandate)||completion.kind==='attach'&&domain.ended?.by==='human')throw routingDenied('target',target.id);
+      }
       view.verify();return fn(owner);
-    });
+    });};
     const callback=fn=>{try{return check(fn);}catch(error){callbackError??=error;throw error;}};
     const id=`operator-route:${routingDigest({projectId:this.projectId,eventId:event.id})}`;
     const input={intent:{kind:'operator',eventId:event.id,triggerIds:[id],...(event.references?.stopTicketId?{stopTicketId:event.references.stopTicketId}:{}),text:event.text.slice(0,16000),incomplete:event.text.length>16000},context:view.context,projectRoot:this.projectRoot,runId,
@@ -1734,12 +1740,14 @@ export class ProjectRuntime {
         if(callbackError)throw callbackError;if(!guardiansExited(owner))throw new Error('Coordinator still owns live processes; inspect before retrying');
         if(result.kind==='read')throw new Error('Unresolved routing read');
         if(result.kind==='defer'){
+          this.#store.setMeta(`material-event:${event.id}`,{...this.#persistMaterialProvenance(view.verify()),route:this.#materialEventRoute(event)});
           const current=this.#coordinationInbox().get(event.id);
           this.#store.setMeta(`coordination:event:${event.id}`,{...current,routing:{...current.routing,phase:'legacy',deferredAt:this.#now(),reason:result.reason}});
           return false;
         }
         const proof=view.verify(),target=result.ticketId&&this.#meta(result.ticketId),domain=target&&this.#store.tickets.get(target.domainId);
-        if(target&&(!this.#ticketRecoveryAuthority(target,domain,event)||!this.#policy().revalidate(domain.mandate)))throw new Error('Routing target is no longer authorized');
+        this.#store.setMeta(`material-event:${event.id}`,{...this.#persistMaterialProvenance(proof),route:this.#materialEventRoute(event)});
+        if(target&&(!this.#ticketRecoveryAuthority(target,domain,event)||!this.#policy().revalidate(domain.mandate)))throw routingDenied('target',target.id);
         if(target)this.#assertMaterialInputTarget([...proof.ticketIds,...proof.metadataTicketIds],target,domain);
         const trigger=this.#explicitProxy(event);let decision,ticketId;
         if(result.kind==='accept'){
