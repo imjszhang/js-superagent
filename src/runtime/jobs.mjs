@@ -8,6 +8,7 @@ import { validateWorkspace, inspectWorkspace } from '../workspaces.mjs';
 import { driverCapabilities, normalizeDriverReport } from './reports.mjs';
 import { normalizePreviewProfile, previewTtl, verifyOwnedPreview } from './preview.mjs';
 import { commandExecutionBinding } from './job-recovery.mjs';
+import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING } from './execution-budget.mjs';
 
 const ACTIVE = new Set(['pending', 'running']);
 const ID = /^[A-Za-z\d._:-]{1,160}$/;
@@ -105,13 +106,25 @@ export function createManagedJobs(options, shared) {
     record.completion = { id: `job-completed:${record.id}${record.kind === 'agent' ? `:${record.turn ?? 1}` : ''}`, jobId: record.id, parent: { ...record.parent }, status, at: record.endedAt, deliveredAt: null };
     save(record); wake(record); return structuredClone(record);
   }
+  function armDeadline(state) {
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      if (state.controller.signal.aborted) return;
+      state.reason = 'timed-out';
+      state.controller.abort(state.executionBudget ? new ExecutionBudgetExhausted('child-execution') : undefined);
+    }, Math.max(1, Date.parse(state.record.deadlineAt) - Date.now()));
+  }
+  function continueChild(state) {
+    state.executionBudget.resume();
+    armDeadline(state);
+  }
   async function runChildTurns(state) {
     const { record, profile, controller, launchParent } = state;
     while (state.pending.length) {
       const message = state.pending.shift();
       if (controller.signal.aborted) return complete(record, state.reason ?? 'cancelled');
       synchronous(assertActive);
-      if (Date.now() >= Date.parse(record.deadlineAt)) throw new Error('Child total time budget expired');
+      continueChild(state);
       if (record.turns.length >= profile.maxTurns) throw new Error('Child turn budget exhausted');
       if (!record.workspace) {
         const childWorkspace = await prepareChildWorkspace({ parent: structuredClone(launchParent), jobId: record.id, scope: structuredClone(record.scope), signal: controller.signal });
@@ -121,7 +134,9 @@ export function createManagedJobs(options, shared) {
         record.workspace = owned; save(record);
       }
       const owned = validateWorkspace({ projectRoot, workspace: record.workspace });
+      state.executionBudget.check('child-workspace');
       state.driver ??= await createChildDriver({ profileId: profile.id, parent: structuredClone(launchParent), scope: structuredClone(record.scope), signal: controller.signal });
+      state.executionBudget.check('child-driver-ready');
       const driver = state.driver;
       if (!driver || typeof driver.run !== 'function') throw new Error('Child driver is unavailable');
       if (record.turns.length && (!record.session || !driverCapabilities(driver).sessionResume)) throw new Error('Child Harness cannot continue this saved session');
@@ -140,6 +155,8 @@ export function createManagedJobs(options, shared) {
       try {
         output = await driver.run({ projectRoot: owned.path, sourceProjectRoot: projectRoot, workspace: owned, runId, assignmentId: parent.assignmentId,
           session: previousSession, signal: controller.signal, deadlineAt: record.deadlineAt, redactedEnvironmentKeys,
+          [EXECUTION_COMPLETED]: at => callback(() => { state.executionBudget.complete(at); clearTimeout(state.timer); }),
+          [EXECUTION_CONTINUING]: () => callback(() => continueChild(state)),
           ticket: { id: record.id, text: state.childText, scope: `${scope.instruction}\nAllowed change paths: ${record.scope.paths.join(', ')}\nTrusted child instruction: ${profile.instruction}`,
             messages: record.messages.filter(item => item.status === 'consumed' || item.id === message.id).map(item => ({ id: item.id, text: item.text, at: item.createdAt })),
             reports: record.turns.filter(item => item.report).map(item => item.report) },
@@ -153,6 +170,8 @@ export function createManagedJobs(options, shared) {
           jobProfiles: Object.values(profiles).map(item => ({ id: item.id, kind: item.kind, description: (item.kind === 'agent' ? item.instruction : `Trusted command profile ${item.id}, version ${item.version}. Start it with only {"profileId":"${item.id}"}; text and paths are rejected.`).slice(0, 2000) })) });
       } finally { await children.close(); }
       if (record.guardians.some(owner => !dead(owner))) throw new Error('Child process ownership has not settled; inspect before continuing');
+      if (state.executionBudget.completed) state.executionBudget.checkResult(state.executionBudget.finish(output), 'child-result');
+      else state.executionBudget.check('child-result');
       if (controller.signal.aborted) return complete(record, state.reason ?? 'cancelled');
       const report = normalizeDriverReport(output, { version: driverCapabilities(driver).reportVersion });
       const changes = inspectWorkspace({ projectRoot, workspace: owned }).changes;
@@ -167,6 +186,7 @@ export function createManagedJobs(options, shared) {
   }
   function childFailed(state, error) {
     const record = state.record, activeTurn = record.turns?.at(-1);
+    if (error?.code === 'EXECUTION_BUDGET_EXHAUSTED') state.reason ??= 'timed-out';
     if (activeTurn?.status === 'running') { activeTurn.status = 'inspection'; activeTurn.error = String(error.message ?? error).slice(0, 2000); }
     for (const item of record.messages ?? []) if (['queued','accepted'].includes(item.status)) item.status = 'inspection';
     state.pending.length = 0;
@@ -230,11 +250,12 @@ export function createManagedJobs(options, shared) {
       const state = { controller, record, children: null, done: undefined, reason: undefined, profile, launchParent, childText, pending: [] };
       ledger.active.set(id, state);
       if (profile.kind === 'agent') {
+        state.executionBudget = createExecutionBudget({ deadlineAt: record.deadlineAt, signal: controller.signal });
         ledger.children.set(id, state); record.turns = []; record.maxTurns = profile.maxTurns;
         const message = { id: requestId ?? `initial:${id}`, text: childText, status: 'queued', createdAt: now() };
         record.messages = [message]; state.pending.push(message); save(record);
       }
-      state.timer = setTimeout(() => { state.reason = 'timed-out'; controller.abort(); }, Math.max(1, Date.parse(record.deadlineAt) - Date.now()));
+      armDeadline(state);
       state.done = Promise.resolve().then(async () => {
         if (controller.signal.aborted) return complete(record, state.reason ?? 'cancelled');
         record.status = 'running'; record.startedAt = now(); save(record);
@@ -282,7 +303,7 @@ export function createManagedJobs(options, shared) {
       if (!ledger.active.has(id)) {
         record.status = 'pending'; delete record.endedAt; delete record.completion; save(record);
         ledger.active.set(id, state);
-        state.timer = setTimeout(() => { state.reason = 'timed-out'; state.controller.abort(); }, Math.max(1, Date.parse(record.deadlineAt) - Date.now()));
+        armDeadline(state);
         state.done = Promise.resolve().then(() => runChildTurns(state)).catch(error => childFailed(state, error))
           .finally(() => { clearTimeout(state.timer); ledger.active.delete(id); });
         state.done.catch(() => {});

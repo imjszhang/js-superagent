@@ -95,7 +95,8 @@ export async function withExecutionBudget(input, timeoutMs, work) {
       [EXECUTION_COMPLETED]: at => { const completedAt = budget.complete(at); input[EXECUTION_COMPLETED]?.(completedAt); },
     }, budget);
     const stamped = budget.finish(result);
-    budget.checkResult(stamped);
+    if (budget.completed) budget.checkResult(stamped);
+    else budget.check('execution-result');
     return stamped;
   } catch (error) {
     // A native abort may erase the signal's typed cause. Restore it only after

@@ -196,3 +196,16 @@ test('continuing after native cleanup restores deadline cancellation during a ho
   }, { runId: 'host-read', deadlineAt: at(Date.now() + 60) }, 'coordinator'), exhausted);
   assert.equal(readAborted, true); assert.equal(settled, true); assert.equal(f.released.length, 1);
 });
+
+test('a reused result object cannot lend a previous attempt receipt to a late execution', async () => {
+  const clock = { now: 0 }, f = machine(clock, () => ({ acquired: true, slot: {} }));
+  const shared = { state: 'ready' };
+  await f.guard.model(async input => { clock.now = 10; input[EXECUTION_COMPLETED](10); return shared; },
+    { runId: 'first', deadlineAt: at(100) }, 'worker');
+  await assert.rejects(f.guard.model(async () => { clock.now = 200; return shared; },
+    { runId: 'second', deadlineAt: at(100) }, 'worker'), exhausted);
+  const oldReceipt = copyExecutionReceipt(Date.now() - 1000, { state: 'ready' });
+  await assert.rejects(withExecutionBudget({ deadlineAt: at(Date.now() + 20) }, 1000, async () => {
+    await new Promise(resolve => setTimeout(resolve, 40)); return oldReceipt;
+  }), exhausted);
+});

@@ -8,6 +8,8 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
 import { createManagedJobs, normalizeManagedJobsSettings } from '../src/runtime/jobs.mjs';
+import { withExecutionBudget, EXECUTION_COMPLETED, EXECUTION_CONTINUING } from '../src/runtime/execution-budget.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { prepareWorkspace } from '../src/workspaces.mjs';
 
 function fixture(t, overrides = {}) {
@@ -233,4 +235,117 @@ test('agent and command guardians retain both incarnations when a PID is reused 
    await manager.close();probe.mock.restore();syncBuiltinESMExports();
   }
  });
+});
+
+
+const childReady = { version: 2, state: 'ready', summary: 'Child result verified', artifacts: [] };
+function cleanupGate() { let release; const promise = new Promise(resolve => { release = resolve; }); return { promise, release }; }
+const afterJobDeadline = async (manager, id) => delay(Math.max(1, Date.parse(manager.get(id).deadlineAt) - Date.now() + 30));
+
+test('child timely native result pauses its outer timer while cleanup retains ownership', async t => {
+  const cleanup = cleanupGate(); let completed = false;
+  const f = fixture(t, { limits: { maxActive: 1 }, createChildDriver: () => ({ reportVersion: 2,
+    run: input => withExecutionBudget(input, 1000, async bounded => {
+      bounded[EXECUTION_COMPLETED](); completed = true;
+      await cleanup.promise; return childReady;
+    }),
+  }) });
+  f.options.profiles.child.timeoutMs = 400;
+  const manager = f.manager(); t.after(async () => { cleanup.release(); await manager.close(); });
+  const handle = manager.launch({ profileId: 'child' });
+  await until(() => completed); await afterJobDeadline(manager, handle.id);
+  assert.equal(manager.get(handle.id).status, 'running'); assert.equal(f.wakes.length, 0);
+  assert.throws(() => manager.launch({ profileId: 'child' }), /active capacity/);
+  cleanup.release();
+  const result = await handle.done;
+  assert.equal(result.status, 'completed'); assert.equal(result.turns[0].status, 'completed');
+  assert.equal(f.wakes.length, 1); assert.ok(Date.parse(result.endedAt) > Date.parse(result.deadlineAt));
+});
+
+test('child late custom result times out only after its owned work settles', async t => {
+  const cleanup = cleanupGate(); let input;
+  const f = fixture(t, { createChildDriver: () => ({ reportVersion: 2, async run(value) {
+    input = value; await cleanup.promise; return childReady;
+  } }) });
+  f.options.profiles.child.timeoutMs = 400;
+  const manager = f.manager(); t.after(async () => { cleanup.release(); await manager.close(); });
+  const handle = manager.launch({ profileId: 'child' });
+  await until(() => input); await afterJobDeadline(manager, handle.id);
+  assert.equal(input.signal.aborted, true); assert.equal(manager.get(handle.id).status, 'running'); assert.equal(f.wakes.length, 0);
+  cleanup.release(); const result = await handle.done;
+  assert.equal(result.status, 'timed-out'); assert.equal(result.turns[0].status, 'inspection');
+});
+
+test('manual child cancellation still overrides a timely receipt and waits for cleanup', async t => {
+  const cleanup = cleanupGate(); let input, completed = false;
+  const f = fixture(t, { createChildDriver: () => ({ reportVersion: 2,
+    run: value => withExecutionBudget(value, 1000, async bounded => {
+      input = bounded; bounded[EXECUTION_COMPLETED](); completed = true;
+      await cleanup.promise; return childReady;
+    }),
+  }) });
+  f.options.profiles.child.timeoutMs = 400;
+  const manager = f.manager(); t.after(async () => { cleanup.release(); await manager.close(); });
+  const handle = manager.launch({ profileId: 'child' });
+  await until(() => completed);
+  const cancelled = manager.cancel(handle.id); await until(() => input.signal.aborted);
+  assert.equal(manager.get(handle.id).status, 'running'); assert.equal(f.wakes.length, 0);
+  cleanup.release(); assert.equal((await cancelled).status, 'cancelled');
+  assert.equal((await handle.done).status, 'cancelled'); assert.equal(f.wakes.length, 1);
+});
+
+test('child queued next turn restores the original deadline rather than receiving a fresh budget', async t => {
+  const firstCleanup = cleanupGate(), secondCleanup = cleanupGate(), calls = [];
+  const f = fixture(t, { createChildDriver: () => ({ reportVersion: 2, capabilities: { sessionResume: true },
+    run: input => withExecutionBudget(input, 1000, async bounded => {
+      calls.push(bounded); bounded.checkpoint({ driver: 'fixture', id: 'child-session' });
+      if (calls.length === 1) { bounded[EXECUTION_COMPLETED](); await firstCleanup.promise; }
+      else await secondCleanup.promise;
+      return childReady;
+    }),
+  }) });
+  f.options.profiles.child.timeoutMs = 700;
+  const manager = f.manager(); t.after(async () => { firstCleanup.release(); secondCleanup.release(); await manager.close(); });
+  const handle = manager.launch({ profileId: 'child' });
+  await until(() => calls.length === 1);
+  manager.message(handle.id, { text: 'Check the remaining authorized detail' }, { requestId: 'next-turn' });
+  await delay(80); firstCleanup.release(); await until(() => calls.length === 2);
+  assert.equal(calls[0].deadlineAt, calls[1].deadlineAt);
+  assert.ok(calls[1].timeoutMs < calls[0].timeoutMs);
+  await afterJobDeadline(manager, handle.id);
+  assert.equal(calls[1].signal.aborted, true); assert.equal(manager.get(handle.id).status, 'running');
+  secondCleanup.release(); const result = await handle.done;
+  assert.equal(result.status, 'timed-out'); assert.equal(result.turns.length, 2); assert.equal(result.turns[0].status, 'completed');
+});
+
+test('child completion cannot start a queued turn after cleanup exhausts the original deadline', async t => {
+  const cleanup = cleanupGate(); let calls = 0;
+  const f = fixture(t, { createChildDriver: () => ({ reportVersion: 2, capabilities: { sessionResume: true },
+    run: input => withExecutionBudget(input, 1000, async bounded => {
+      calls++; bounded.checkpoint({ driver: 'fixture', id: 'child-session' }); bounded[EXECUTION_COMPLETED]();
+      await cleanup.promise; return childReady;
+    }),
+  }) });
+  f.options.profiles.child.timeoutMs = 400;
+  const manager = f.manager(); t.after(async () => { cleanup.release(); await manager.close(); });
+  const handle = manager.launch({ profileId: 'child' });
+  await until(() => calls === 1);
+  manager.message(handle.id, { text: 'Check remaining detail' }, { requestId: 'queued' });
+  await afterJobDeadline(manager, handle.id); cleanup.release();
+  assert.equal((await handle.done).status, 'timed-out'); assert.equal(calls, 1);
+});
+
+test('child read continuation restores its outer cancellation timer without extending the cap', async t => {
+  const cleanup = cleanupGate(); let input, resumed = false;
+  const f = fixture(t, { createChildDriver: () => ({ reportVersion: 2, async run(value) {
+    input = value; value[EXECUTION_COMPLETED](Date.now()); await delay(20);
+    value[EXECUTION_CONTINUING](); resumed = true;
+    await cleanup.promise; return childReady;
+  } }) });
+  f.options.profiles.child.timeoutMs = 400;
+  const manager = f.manager(); t.after(async () => { cleanup.release(); await manager.close(); });
+  const handle = manager.launch({ profileId: 'child' }); await until(() => resumed);
+  await afterJobDeadline(manager, handle.id); assert.equal(input.signal.aborted, true);
+  assert.equal(manager.get(handle.id).status, 'running'); cleanup.release();
+  assert.equal((await handle.done).status, 'timed-out');
 });

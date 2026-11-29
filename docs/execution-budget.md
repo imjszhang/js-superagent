@@ -21,6 +21,8 @@ bounded assessment/work-event 的上下文读取、格式修复、退避和下�
 
 receipt 只证明这一轮执行及时结束，不能延长下一次 read、repair、retry 或 defer。最终提交仍在当前时刻复核权限、来源、generation、材料、目标和读集；实际 `completedAt` 仍记录提交时间。没有受信 receipt 的自定义 Harness 返回值按照返回时刻检查，迟到值拒绝。取消和清理错误不能由 receipt 转为成功。
 
+child 管理器的外层总计时器也遵守同一合同：当前 child turn 及时完成时暂停计时器，job 在清理结束前仍占容量、保持 running 且不通知完成；人工取消仍有效。已有队列中的下一轮及 host read 会恢复原 `record.deadlineAt`，不延长 child 总预算，预算已尽不再启动下一轮。
+
 DSH 正常结束在 `shutdown` 前、Cursor 在有效终态后进入独立清理窗口；它包含关闭握手、`killGraceMs` 和额外 10 秒退出核查余量。该窗口耗尽会中止原生进程，仍等待 guardian/树退出和管道关闭，不以计时器到期假定清理成功。未知退出状态继续保留归属。Codex 保持其现有受管工具关闭和 guardian 停止链。DSH 有意 held/handoff/preview 不进入普通结束清理，仍由已授权租约、证据收集、关闭或 TTL 管理。
 
 ## 验证范围

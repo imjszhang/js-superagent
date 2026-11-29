@@ -199,7 +199,8 @@ export class RuntimeMachineGuard {
         this.heartbeat(); return result;
       } });
       const completed = executionBudget.finish(result);
-      executionBudget.checkResult(completed, 'model-result');
+      if (executionBudget.completed) executionBudget.checkResult(completed, 'model-result');
+      else executionBudget.check('model-result');
       return completed;
     } finally { this.executionBudgets?.delete(key); executionBudget?.dispose(); budget.dispose(); this.heartbeatIfOwned(); this.releaseSlot(key); }
   }
