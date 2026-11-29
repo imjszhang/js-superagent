@@ -800,7 +800,7 @@ export interface ExplicitRoutingResult {
   kind:'accept'|'attach'|'stop'|'ignore'|'defer'|'read';triggerId:string|null;ticketId:string|null;title:string|null;reason:string;read:CoordinationReadRequest|null;
 }
 export interface ExplicitRoutingInput extends CoordinationInput {
-  intent:{kind:'operator'|'candidate';triggerIds:string[];eventId?:string;evalId?:string;text?:string;incomplete?:boolean;triggers?:unknown[];ticketReferences?:unknown[]};
+  intent:{kind:'operator'|'candidate';triggerIds:string[];eventId?:string;evalId?:string;stopTicketId?:string;text?:string;incomplete?:boolean;triggers?:unknown[];ticketReferences?:unknown[]};
   context:Record<string,unknown>;projectRoot:string;runId:string;deadlineAt:string;signal:AbortSignal;
   registerProcess(pid:number):void;checkpoint(session:DriverSession):void;
 }

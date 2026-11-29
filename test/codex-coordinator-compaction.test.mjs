@@ -19,6 +19,7 @@ const compaction = method => structuredClone(nativeProtocol.frames[method]);
 const event = { id: 'result-1', kind: 'result', ticketId: 'ticket-1', text: 'The authorized task completed.' };
 const context = { tickets: [{ id: 'ticket-1', scope: 'Existing authorized task', status: 'completed' }] };
 const notification = { summary: 'Report the completed task', actions: [{ kind: 'notify', ticketId: 'ticket-1', text: 'The authorized task completed.' }] };
+const routed={kind:'accept',triggerId:'original-route',ticketId:null,title:'Original request',reason:'Explicit authorized request',read:null};
 const accepted = { kind: 'accept', reason: 'Explicit bounded request', title: 'Parser regression', scope: 'Add one parser test', ticketId: null, note: null, rules: [] };
 
 // Check fixtures against the retained native schema branches, not the adapter's
@@ -73,7 +74,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ method: 'turn/started', params: { threadId: ${JSON.stringify(threadId)}, turn: { id: ${JSON.stringify(turnId)} } } });
     for (const frame of ${JSON.stringify(frames)}) send(frame);
     if (${finish}) {
-      const result = request.params.outputSchema.properties.actions ? ${JSON.stringify(notification)} : ${JSON.stringify(accepted)};
+      const result = request.params.outputSchema.properties.kind?.enum?.includes('defer') ? ${JSON.stringify(routed)} : request.params.outputSchema.properties.actions ? ${JSON.stringify(notification)} : ${JSON.stringify(accepted)};
       send({ method: 'item/completed', params: { threadId: ${JSON.stringify(threadId)}, turnId: ${JSON.stringify(turnId)}, item: { type: 'agentMessage', phase: 'final_answer', text: JSON.stringify(result) } } });
       send({ method: 'turn/completed', params: { threadId: ${JSON.stringify(threadId)}, turn: { id: ${JSON.stringify(turnId)}, status: 'completed' } } });
     }
@@ -194,4 +195,11 @@ test('Compaction does not complete a coordinator turn or prevent cancellation an
     checkpoint() {}, registerProcess(pid) { owners.push(pid); }, signal: controller.signal }), /interrupted|cancelled/);
   assert.equal(owners.length, 2);
   for (const pid of owners) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('Codex explicit routing uses its strict schema and fresh read-only native thread',async t=>{
+ const f=fixture(t),assessor=createCodexAssessor({executable:f.executable,killGraceMs:10,timeoutMs:5000});
+ const result=await assessor.routeExplicit({...f.input,intent:{kind:'operator',eventId:'e',triggerIds:['original-route'],text:'Original request'},context:{version:1},runId:'explicit-route',session:{driver:'codex-app-server',id:threadId},signal:new AbortController().signal});
+ assert.deepEqual(result,routed);assert.equal(assessor.explicitRoutingVersion,1);
+ const calls=readFileSync(join(f.root,'calls.jsonl'),'utf8').trim().split('\n').map(JSON.parse);assert.deepEqual(calls,[{method:'thread/start'}]);
 });

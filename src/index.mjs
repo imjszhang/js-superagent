@@ -1724,7 +1724,7 @@ export class ProjectRuntime {
     });
     const callback=fn=>{try{return check(fn);}catch(error){callbackError??=error;throw error;}};
     const id=`operator-route:${routingDigest({projectId:this.projectId,eventId:event.id})}`;
-    const input={intent:{kind:'operator',eventId:event.id,triggerIds:[id],text:event.text.slice(0,16000),incomplete:event.text.length>16000},context:view.context,projectRoot:this.projectRoot,runId,
+    const input={intent:{kind:'operator',eventId:event.id,triggerIds:[id],...(event.references?.stopTicketId?{stopTicketId:event.references.stopTicketId}:{}),text:event.text.slice(0,16000),incomplete:event.text.length>16000},context:view.context,projectRoot:this.projectRoot,runId,
       deadlineAt:event.deadlineAt,timeoutMs:Math.max(1,Date.parse(event.deadlineAt)-Date.parse(this.#now())),signal:this.#assessmentAbort.signal,
       readContext:request=>callback(()=>view.reader.read(request)),checkpoint:()=>callback(()=>{}),
       registerProcess:pid=>callback(owner=>{if(!Number.isSafeInteger(pid)||pid<=0||pid===process.pid)throw new Error('Invalid coordinator process');(owner.guardians??=[]).push(...childOwners(pid));this.#store.setMeta('coordinator:owner',owner);})};
@@ -1925,7 +1925,7 @@ export class ProjectRuntime {
       }); });
     } catch (error) {
       this.#failCoordination(event.id, String(error.message ?? error).slice(0, 4000), { settings: workRetry, expectedGeneration: event.generation, failureKind: coordinationFailure(error) });
-      if(error.contextChange)this.#store.atomic(()=>{const current=inbox.get(event.id);if(current?.generation===event.generation)this.#store.setMeta(`coordination:event:${event.id}`,{...current,lastConflict:{at:this.#now(),generation:event.generation,runId,phase:event.routing?.phase??'legacy',retryable:coordinationFailure(error)==='stale',...error.contextChange}});});
+      if(error.contextChange)this.#store.atomic(()=>{const current=inbox.get(event.id);if(current?.generation===event.generation)this.#store.setMeta(`coordination:event:${event.id}`,{...current,lastConflict:{at:this.#now(),generation:event.generation,runId,phase:current.routing?.phase??'legacy',retryable:coordinationFailure(error)==='stale',...error.contextChange}});});
     } finally {
       this.#store.atomic(() => { const owner = this.#store.getMeta('coordinator:owner'); if (owner?.token === token && guardiansExited(owner)) this.#store.deleteMeta('coordinator:owner'); });
       this.#assessmentAbort = undefined;
@@ -2208,7 +2208,10 @@ export class ProjectRuntime {
     const key=`routing-eval:${candidate.evalId}`;
     let state=this.#store.getMeta(key);
     if(!state){
-      state={version:this.#coordinator.current().routingMode==='explicit'&&candidate.strength==='explicit'?1:0,phase:'route'};
+      const origins=candidate.triggers.map(trigger=>this.#store.getMeta(`assessment-origin:${trigger.id}`));
+      const deferredOrigins=origins.filter(origin=>origin?.routingVersion===1);
+      state={version:this.#coordinator.current().routingMode==='explicit'&&candidate.strength==='explicit'?1:0,phase:deferredOrigins.length?'legacy':'route',
+        ...(deferredOrigins.length?{deadlineAt:new Date(Math.min(...deferredOrigins.map(origin=>Date.parse(origin.deadlineAt)))).toISOString(),reason:'Continue the deferred original operator request'}:{})};
       this.#store.setMeta(key,state);
     }
     if(state.version!==1||state.phase==='legacy')return false;
@@ -2473,7 +2476,7 @@ export class ProjectRuntime {
         return result;
       };
       const result = guard(()=>{
-        if((routeCap||originCaps.length)&&Date.parse(inheritedDeadline)<=Date.parse(this.#now()))throw Object.assign(new Error('Routing assessment deadline expired'),{code:'EXECUTION_BUDGET_EXHAUSTED'});
+        if(routeCap||originCaps.length){const cap=createExecutionBudget({deadlineAt:inheritedDeadline,signal:this.#assessmentAbort.signal,now:()=>Date.parse(this.#now())});try{cap.checkResult(outcome,'deferred-assessment-commit');}finally{cap.dispose();}}
         if (callbackFailure()) throw callbackFailure();
         this.#assertRetainedFeishuInputs(candidate);
         links.verify(...attachmentTarget());
@@ -3207,7 +3210,15 @@ export class ProjectRuntime {
     if (trigger && !this.#assessmentOriginAllowed(triggerId)) throw new Error('Original operator authority is no longer configured');
     const before = trigger && assessmentStatus(this.#store, triggerId);
     const accepted = this.#engine.reevaluate(triggerId);
-    if (accepted && before && !before.ticketId && !['pending', 'evaluating', 'correcting'].includes(before.status)) resetRefreshCycle(this.#store, triggerId);
+    if (accepted && before && !before.ticketId && !['pending', 'evaluating', 'correcting'].includes(before.status)) {
+      resetRefreshCycle(this.#store, triggerId);
+      const origin=this.#store.getMeta(`assessment-origin:${triggerId}`);
+      if(origin?.routingVersion===1){
+        const at=this.#now(),timeoutMs=normalizeWorkRetry(this.#coordinator.current().workRetry).timeoutMs;
+        this.#store.setMeta(`assessment-origin:${triggerId}`,{...origin,deadlineAt:new Date(Date.parse(at)+timeoutMs).toISOString(),
+          budgetCycle:{id:randomUUID(),kind:'manual-reevaluation',at,previousDeadlineAt:origin.deadlineAt}});
+      }
+    }
     return accepted;
   }); }
   requestStatus(id) { return this.#db().atomic(()=>this.#engine.requestStatus(this.#meta(id).domainId)); }

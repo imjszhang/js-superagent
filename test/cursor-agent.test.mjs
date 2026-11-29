@@ -43,7 +43,7 @@ if (!ask) {
   writeFileSync(join(process.cwd(), 'out.txt'), 'done');
   send({ type: 'tool_call', subtype: 'completed', call_id: 'c1', tool_call: { editToolCall: { result: { success: {} } } } });
 }
-const report = prompt.includes('Inspect a human follow-up') ? { kind: 'reply', summary: 'Answered from facts', question: null, base: null }
+const report = prompt.includes('You are the read-only project request router.') ? {kind:'accept',triggerId:'original-route',ticketId:null,title:'Original request',reason:'Explicit authorized request',read:null} : prompt.includes('Inspect a human follow-up') ? { kind: 'reply', summary: 'Answered from facts', question: null, base: null }
   : prompt.includes('ASK_QUESTION') ? { version: 2, state: 'waiting', summary: 'Need a choice', artifacts: [], attention: { question: 'Which format?' }, answers: null }
   : mode === 'bad-report' ? 'not json' : { version: 2, state: 'ready', summary: 'Wrote out.txt', artifacts: ['out.txt'], attention: null, answers: null };
 const final = typeof report === 'string' ? report : JSON.stringify(report);
@@ -211,4 +211,12 @@ test('Cursor cannot return a native result received after the absolute execution
   await assert.rejects(executeCursorTurn(f.options, { ...f.input, deadlineAt: new Date(Date.now() + 1500).toISOString() }),
     error => error.code === 'EXECUTION_BUDGET_EXHAUSTED');
   assert.ok(f.pids.every(pid => !alive(pid)));
+});
+
+test('Cursor explicit routing returns the shared contract in ask mode and an empty context',async t=>{
+ const f=fixture(t),assessor=createHarnessRegistry().createAssessor({driver:'cursor-agent',...f.options});
+ const result=await assessor.routeExplicit({...f.input,projectRoot:f.root,intent:{kind:'operator',eventId:'e',triggerIds:['original-route'],text:'Original request'},context:{version:1}});
+ assert.equal(result.kind,'accept');assert.equal(result.triggerId,'original-route');assert.equal(assessor.explicitRoutingVersion,1);
+ const [call]=f.calls();assert.equal(call.cwd,join(stateDir(f.root),'assessment-context'));assert.ok(call.args.includes('ask'));assert.ok(!call.args.includes('--resume'));assert.ok(!existsSync(join(call.cwd,'out.txt')));
+ assert.ok(f.pids.every(pid=>!alive(pid)));
 });

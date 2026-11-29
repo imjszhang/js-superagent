@@ -58,11 +58,11 @@ requests. The host rechecks policy, source revisions, candidate membership,
 thread/target authority and material destinations at commit.
 
 A defer is a persisted one-way transition into the full existing coordinator or
-candidate assessor. Retry/reopen cannot return it to routing. The next phase gets
+candidate assessor. Automatic retry/reopen of that event or Eval cannot return it to routing. A proxy created by a deferred operator event continues directly into legacy assessment, without another routing call. The next phase gets
 a fresh native session and the original strict context checks; it inherits the
 effective deadline. An operator-origin candidate also retains the originating
 explicit cycle's deadline cap. Manual coordination retry creates a new cycle
-under the existing retry rules; no automatic recovery is added by this mode.
+under the existing retry rules. A successful explicit manual re-evaluation of an unowned failed proxy records a new budget cycle and its previous cap; automatic context refresh and Eval requeue cannot renew that cap. A new native source Eval may have its own one-way routing phase. No automatic recovery is added by this mode.
 
 ## Context and stale decisions
 

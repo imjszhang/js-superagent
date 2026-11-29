@@ -1,7 +1,7 @@
 import { projectStateDirectory as stateDir } from '../src/state-paths.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -603,4 +603,12 @@ test('explicit routing rolls back proxy, domain and origin when its receipt tran
   db.exec('DROP TRIGGER fail_route_receipt');const event=f.runtime.coordinationStatus().events.find(row=>row.source?.messageId==='om_route_atomic');f.runtime.retryCoordination(event.id);await f.runtime.runNext();await f.runtime.flushNotifications();
   assert.equal(f.runtime.list().length,1);assert.equal(f.calls.reply.filter(row=>/已建立工单/.test(row.data.content)).length,1);
  }finally{db.close();}
+});
+
+test('explicit Feishu acceptance cannot borrow the local proxy material grant',async t=>{
+ const f=project(t,{worker:[legacyWaiting],routeExplicit:async input=>({kind:'accept',triggerId:input.intent.triggerIds[0],ticketId:null,title:'Read authorized material',reason:'Original request',read:null})});
+ writeFileSync(join(f.root,'notes.md'),'LOCAL_ONLY_MATERIAL');f.runtime.configureMaterials({entries:[{id:'project',project:'self',include:['notes.md'],views:['current'],readers:[{source:'local',id:'operator'}],destinations:[{source:'local',id:'operator'}]}],defaults:{sources:[{id:'project',view:{kind:'current'}}]}},{expectedRevision:0});
+ await f.runtime.prepareExecution();f.runtime.receiveSourceEvent('feishu',dm('om_material_origin','Inspect the original material'));await f.runtime.runNext();
+ assert.equal(f.runtime.list().length,0);assert.ok(!f.runtime.notifications().some(item=>/已建立工单/.test(item.text)));const event=f.runtime.coordinationStatus().events.find(row=>row.source?.messageId==='om_material_origin');assert.equal(event.status,'failed');
+ const db=new DatabaseSync(join(stateDir(f.root),'state.sqlite'));try{assert.equal(db.prepare("SELECT count(*) AS n FROM kv WHERE key LIKE 'assessment-origin:%'").get().n,0);}finally{db.close();}
 });

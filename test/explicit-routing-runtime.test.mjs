@@ -97,3 +97,31 @@ test('source input truncation cannot silently widen or accept an incomplete requ
  const f=fixture(t);f.configure();f.runtime.request({text:'x'.repeat(4001)});await f.runtime.runNext();
  assert.equal(f.calls[0].input.intent.triggers[0].text.length,4000);assert.equal(f.calls[0].input.intent.incomplete,true);assert.equal(f.runtime.list().length,0);
 });
+
+for(const choice of ['accept','attach','stop-other','stop-original','defer'])test(`parsed stop target cannot be reinterpreted: ${choice}`,async t=>{
+ let target,other;const f=fixture(t,input=>{
+  assert.equal(input.intent.stopTicketId,target);
+  const selected=choice==='stop-original'?target:other;
+  if(['attach','stop-other','stop-original'].includes(choice))input.readContext({resource:'tickets',recordId:selected});
+  return route(input,choice.startsWith('stop')?'stop':choice,['attach','stop-other','stop-original'].includes(choice)?{ticketId:selected}:{});
+ },{handleEvent:input=>({summary:'Honored original stop',actions:[{kind:'stop',ticketId:input.event.ticketId,text:input.event.text}]})});
+ f.configure();target=f.runtime.submit({text:'First existing task'}).id;other=f.runtime.submit({text:'Second existing task'}).id;
+ f.runtime.coordinate({id:'stop-command',text:`/stop ${target} Explicitly cancel only this original task`});await f.runtime.runNext();
+ const event=f.runtime.coordinationStatus().events.find(item=>item.id==='stop-command');
+ assert.equal(f.runtime.list().length,2);assert.equal(f.runtime.getDomainTicket(other).ended,undefined);
+ if(['stop-original','defer'].includes(choice)){assert.equal(event.status,'completed');assert.equal(f.runtime.getDomainTicket(target).ended.by,'human');}else{assert.equal(event.status,'failed');assert.equal(f.runtime.getDomainTicket(target).ended,undefined);}
+});
+
+test('operator defer continues directly into assessment and only explicit manual recovery starts a new cap',async t=>{
+ let succeed=false;const f=fixture(t,input=>route(input,'defer'),{
+  handleEvent:input=>({summary:'Needs full evaluation',actions:[{kind:'request',ticketId:null,text:input.event.text}]}),
+  assess:()=>{if(!succeed)throw new Error('Inspection required');return {kind:'accept',title:'Recovered original work',scope:'Original request requiring assessment',reason:'Original authorized request',rules:[]};},
+ });f.configure();f.runtime.coordinate({id:'deferred-request',text:'Original request requiring assessment'});await f.runtime.runNext();await f.runtime.runNext();
+ assert.deepEqual(f.calls.map(item=>item.kind),['route','event','assess']);
+ const event=f.runtime.coordinationStatus().events.find(item=>item.id==='deferred-request'),triggerId=event.receipts.find(item=>item.kind==='request').result.triggerId;
+ let s=f.store();const origin=s.getMeta(`assessment-origin:${triggerId}`);assert.equal(origin.deadlineAt,event.deadlineAt);
+ const expired='2000-01-01T00:00:00.000Z';s.setMeta(`assessment-origin:${triggerId}`,{...origin,deadlineAt:expired});s.close();
+ succeed=true;assert.equal(f.runtime.reevaluate(triggerId),true);s=f.store();const renewed=s.getMeta(`assessment-origin:${triggerId}`);s.close();
+ assert.equal(renewed.budgetCycle.previousDeadlineAt,expired);assert.equal(renewed.budgetCycle.kind,'manual-reevaluation');assert.ok(Date.parse(renewed.deadlineAt)>Date.now());
+ await f.runtime.runNext();assert.equal(f.runtime.list().length,1);assert.deepEqual(f.calls.map(item=>item.kind),['route','event','assess','assess']);assert.equal(f.calls.at(-1).input.deadlineAt,renewed.deadlineAt);
+});
