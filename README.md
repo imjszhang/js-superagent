@@ -6,6 +6,8 @@
 
 当前版本 **0.15.0-alpha.21** 已于 2026-11-29 发布到 npm `alpha` 渠道，新增可复用的[只读项目观察接口](docs/project-observer.md)：查询已有工单、宿主事实和安全配置摘要时，无需初始化执行运行时。文件事件用于加快观察，宿主仍须安排周期核对，并在项目状态或身份改变时关闭失效连接，见[状态变化提示](docs/state-watch.md)和[正式发布记录](docs/releasing.md#0150-alpha21-publication)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。发布不会自动升级已部署项目或改变业务队列的处理间隔。
 
+源码中的 **0.15.0-alpha.22** 候选版本修复了 Codex 协调者对正常历史压缩事件的兼容性；同一会话完成压缩后继续等待结构化决定，工具权限和失败检查边界保持不变，见 [Codex 适配器](docs/codex-driver.md#执行与恢复)。候选准备不等于已发布或已升级本机服务。
+
 ```bash
 git clone https://github.com/imjszhang/js-superagent.git
 cd js-superagent

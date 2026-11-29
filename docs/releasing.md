@@ -2,6 +2,8 @@
 
 ## Current status
 
+Version `0.15.0-alpha.22` is the next release candidate. It fixes Codex coordinator compatibility with normal `contextCompaction` lifecycle notifications while preserving tool isolation, scoped event validation and inspection-only handling for rejected protocol events. See [the Codex adapter](codex-driver.md#执行与恢复). Publication and deployment require their own verification.
+
 Version `0.15.0-alpha.21` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. It adds the [existing-state observer](project-observer.md), which reuses a read-only session without initializing or recovering execution state. Native file events remain hints; the host owns periodic reconciliation and invalid-session recovery. The [publication record below](#0150-alpha21-publication) identifies the exact source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
 The first standalone release is `0.14.0-alpha.0`, intended for the `alpha` dist-tag. It is not a stable 1.0 release. The original implementation's version is retained rather than resetting history. The project is MIT-licensed; bundled upstream MIT notices must remain in every package.
@@ -25,7 +27,7 @@ The CI workflow performs the same preparation and retains an artifact. It cannot
 
 Update CHANGELOG, then use `npm version <exact-version> --no-git-tag-version` so package.json and package-lock.json agree. Keep prereleases on alpha/beta/rc as appropriate in publishConfig.tag; only a stable release uses latest. Run preparation, commit and push, and regenerate the final artifact from that commit. Do not reuse a version that already exists on npm.
 
-Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.21 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
+Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.22 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
 
 ## Trusted publishing from GitHub
 

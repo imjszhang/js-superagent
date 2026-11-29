@@ -14,6 +14,7 @@ import { workerPolicyGuidance, workerPolicyObservation } from '../runtime/worker
 import { createCodexExecutionObserver } from './codex-observation.mjs';
 import { codexSessionHome } from './codex-home.mjs';
 import { projectStateDirectory } from '../state-paths.mjs';
+import { assertCoordinatorEvent } from './codex-coordinator-events.mjs';
 
 const supervisorPath = fileURLToPath(new URL('./app-server-supervisor.mjs', import.meta.url));
 const SESSION = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -291,8 +292,8 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
             return;
           }
           if (typeof message.method !== 'string') throw new Error('App-server emitted an invalid notification');
+          if (coordinator) assertCoordinatorEvent(message, state);
           if (message.id !== undefined) {
-            if (coordinator) throw new Error('Coordinator attempted a tool outside its classification role');
             if (message.method === 'item/tool/call') { toolRequest(message); return; }
             // This adapter does not grant permission to bypass its configured sandbox.
             if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(message.method)) send({ id: message.id, result: { decision: 'decline' } });
@@ -300,7 +301,6 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
             return;
           }
           const params = message.params ?? {};
-          if (coordinator && ['item/started', 'item/completed'].includes(message.method) && !['agentMessage', 'reasoning', 'userMessage'].includes(params.item?.type)) throw new Error('Coordinator attempted a tool outside its classification role');
           if (params.threadId && state.threadId && params.threadId !== state.threadId) return;
           if (!coordinator) observation.observe(message);
           if (message.method === 'turn/started') state.turnId = params.turn.id;
@@ -316,7 +316,10 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
             turnResolve(finalMessage ?? fallback);
           }
           if (isolationVerified) onEvent?.(structuredClone(message));
-        } catch (cause) { abort(cause); }
+        } catch (cause) {
+          if (cause?.code === 'CODEX_COORDINATOR_EVENT_REJECTED') writeSync(err, JSON.stringify({ type: 'coordinator-event-rejected', code: cause.code, ...cause.diagnostic }) + '\n');
+          abort(cause);
+        }
       };
       const output = (chunk, fd, parse) => {
         if (failure) return;
