@@ -1,3 +1,4 @@
+import { explicitRoutingVersion, explicitRoutingSchema, runExplicitRoute, explicitRoutingPrompt } from './explicit-routing.mjs';
 import { randomUUID } from 'node:crypto';
 import { boundedCandidate } from '../context.mjs';
 import { runBoundedAssessment } from '../context-requests.mjs';
@@ -10,6 +11,19 @@ import { setTimeout as delay } from 'node:timers/promises';
 export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
   return {
     config: structuredClone(config),
+    explicitRoutingVersion,
+    async routeExplicit(input) {
+      let session;
+      return runExplicitRoute(input, { timeoutMs: Math.min(config.timeoutMs, input.timeoutMs ?? config.timeoutMs),
+        maxReads: config.contextLimits?.maxReads ?? 3, maxBytes: config.contextLimits?.readBytes ?? 32000,
+        call: async ({ facts, remainingMs, correction, turn, corrections }) => {
+          const prompt = (correction ? `Correct the output contract only: ${correction}.\n` : '') + explicitRoutingPrompt(input, facts, config.prompt);
+          try { return await runTurn({ kind: 'route', prompt, schema: explicitRoutingSchema, session,
+            runId: `${input.runId}-route-${turn}-${corrections}`, timeoutMs: remainingMs, input,
+            checkpoint: value => { session=value; input.checkpoint?.(value); }, registerProcess: input.registerProcess }); }
+          catch(error) { if(error instanceof AssessmentFormatError)throw new WorkEventOutputError(error.message);throw error; }
+        } });
+    },
     async inspectContinuation(input) {
       const value = await runTurn({ kind: 'continuation', prompt: continuationPrompt(input.facts), schema: continuationSchema,
         session: input.session, runId: input.runId, timeoutMs: config.timeoutMs, checkpoint: input.checkpoint, registerProcess: input.registerProcess, input });

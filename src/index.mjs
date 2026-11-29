@@ -1,3 +1,5 @@
+import { createExecutionBudget } from './runtime/execution-budget.mjs';
+import { routingDigest, routingConflict, validateExplicitRoute } from './runtime/explicit-routing.mjs';
 import { runtimeOwner, childOwners, registerChildOwner, inspectRuntimeOwner, sameRuntimeOwner, isCurrentRuntimeOwner, nativeGuardianOwners } from './runtime-owner.mjs';
 import {createAssessmentRecordView, ASSESSMENT_CONTEXT_UNAVAILABLE} from './runtime/assessment-records.mjs';
 import { assertMaterialDestination } from './materials.mjs';
@@ -348,7 +350,7 @@ export class ProjectRuntime {
         }},
         {id:'project-materials-v14',from:14,to:15,up(db){
           db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.15.0-alpha.0'));
-        }}],
+        }},{id:'explicit-routing-v1',from:15,to:16,up(db){db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.16.0-alpha.0'));}}],
       assertStopped:()=>!this.#loop && !this.#busy && !this.#executions().length });
   }
   #blocksExecutionAcquisition(name) {
@@ -845,7 +847,7 @@ export class ProjectRuntime {
     return policy;
   }
   coordinatorStatus() { this.#db(); return { settings: this.#coordinator.current(), active: !!this.#assessing, history: this.#coordinator.history() }; }
-  #coordinationInbox() { return new CoordinationInbox(this.#db(), { now: () => this.#now(), onEnqueue: event => this.#bindMaterialEvent(event), onChange: () => this.#requestPass() }); }
+  #coordinationInbox() { return new CoordinationInbox(this.#db(), { now: () => this.#now(), onEnqueue: event => { this.#bindMaterialEvent(event); if(event.kind==='operator' && this.#coordinator.current().routingMode==='explicit')event.routing={version:1,phase:'route'}; }, onChange: () => this.#requestPass() }); }
   coordinationStatus() {
     const inbox = this.#coordinationInbox();
     return { mode: this.#coordinator.current().workflowMode ?? 'candidates', active: !!this.#assessing,
@@ -1638,6 +1640,129 @@ export class ProjectRuntime {
       if(options?.expectedGeneration===undefined || event?.generation===options.expectedGeneration)this.#queueCoordinationFailure(event);
       return event;});
   }
+  #explicitContext(events, candidate) {
+    const event=events[0];
+    const allowed=meta=>!!meta && events.every(item=>this.#materialContextAllowed(meta,item));
+    const card=(meta,domain)=>this.#coordinationTicketCard(meta,domain,event);
+    const identity=(meta,domain)=>{
+      const value=this.#coordinationTicketCard(meta,domain,event,undefined,false);
+      return {id:meta.id,domainId:domain.id,scope:value.scope??null,materialState:value.materialState??null,
+        ...this.#materialCardFields(this.#materialCardProvenance(value))};
+    };
+    const assemble=()=>{
+      const all=this.#coordinationProjectFacts(event),projectFacts=[];
+      for(const value of all){if(Buffer.byteLength(JSON.stringify([...projectFacts,value]))<=4000)projectFacts.push(value);}
+      const allTickets=(candidate?.tickets??[]).flatMap(ticket=>{
+        const meta=this.#store.getMeta(`ticket:${this.#store.getMeta(`public:${ticket.id}`)??ticket.id}`), domain=meta&&this.#store.tickets.get(meta.domainId);
+        return domain&&allowed(meta)?[identity(meta,domain)]:[];
+      }).sort((a,b)=>a.id.localeCompare(b.id));
+      const tickets=allTickets.slice(0,20);
+      const conversation=event.kind==='operator'?this.#assessmentConversation(event):{messages:[],provenance:this.#materialProvenance()};
+      return {context:{version:1,tickets,omittedTickets:allTickets.length-tickets.length,projectFacts,omittedProjectFacts:all.length-projectFacts.length,conversation:conversation.messages,
+        discovery:'Use bounded tickets reads for an explicit reference or ambiguous prior work. Running progress is not included in identity cards.'},provenance:conversation.provenance};
+    };
+    const initial=assemble(),version=routingDigest(initial.context);
+    const reader=createCoordinationReader(this.#store,{ticketCard:card,allowTicket:allowed,allowSharedRecords:false,
+      projectFacts:()=>this.#coordinationProjectFacts(event),ticketValue:(meta,domain,value)=>this.#materialTicketValue(meta,domain,value,event)});
+    const provenance=()=>this.#materialProvenance(...events.map(item=>this.#materialEventProvenance(item)),initial.provenance,
+      ...initial.context.tickets.map(item=>this.#materialCardProvenance(item)),...reader.tickets().map(item=>this.#materialCardProvenance(item)));
+    const verify=()=>{
+      const current=routingDigest(assemble().context);if(current!==version)throw routingConflict('projection',event.id??candidate.evalId,version,current);
+      reader.verify();const proof=provenance();
+      for(const item of events){
+        this.#assertMaterialDisclosure([...proof.ticketIds,...proof.metadataTicketIds],materialDestination(this.#materialEventChannel(item)));
+        if(this.#materialEventProjection(item).stale)throw routingConflict('material-input',item.id??candidate.evalId,null,null);
+      }
+      for(const id of proof.ticketIds){
+        const before=proof.contentVersions.find(([source])=>source===id)?.[1]??null,after=this.#materialContentVersions([id])[0][1];
+        if(before!==after||!this.#materialContentFresh([id]))throw routingConflict('material',id,before,after);
+      }
+      return proof;
+    };
+    return {context:initial.context,version,reader,verify,provenance};
+  }
+  #explicitAuthority(events) {
+    return routingDigest({policy:this.#policy().version,settings:this.#coordinator.current().version,materials:this.getMaterialSettings().revision,
+      feishu:this.#config().feishu,github:this.#config().github,
+      events:events.map(event=>({id:event.id,actor:event.actor,source:event.source,references:event.references,
+        original:event.references?.triggerId?this.#store.triggers.get(event.references.triggerId):null,
+        proof:event.id?this.#store.getMeta(`material-event:${event.id}`):null,route:this.#materialEventRoute(event)}))});
+  }
+  #explicitProxy(event) {
+    const previous=(event.receipts??[]).find(item=>item.kind==='request'&&item.result?.triggerId)?.result?.triggerId;
+    if(previous)throw new Error('Original request already entered candidate assessment; recover that request');
+    const id=`operator-route:${routingDigest({projectId:this.projectId,eventId:event.id})}`;
+    const existing=this.#store.triggers.get(id),origin=this.#store.getMeta(`assessment-origin:${id}`);
+    if(existing){
+      if(origin?.eventId!==event.id||existing.text!==event.text)throw new Error('Original routing request identity conflict');
+      return existing;
+    }
+    const trigger={...this.#trigger(event.text,`coordination-${event.id}`),id};
+    this.#store.setMeta(`assessment-origin:${id}`,{eventId:event.id,routingVersion:1,deadlineAt:event.deadlineAt});
+    this.#receiveDomain(trigger);return trigger;
+  }
+  async #routeOperator(event, assessor, {guard,runId}) {
+    const phase=event.routing?.phase;
+    if(event.routing?.version!==1 || phase!=='route')return false;
+    if(assessor.explicitRoutingVersion!==1||typeof assessor.routeExplicit!=='function')throw new Error('Explicit routing capability unavailable');
+    if(!this.#recoveryOperatorAllowed(event)||!this.#projectFactsAllowed(event))throw new Error('Original operator authority is no longer configured');
+    const authority=this.#explicitAuthority([event]),view=this.#explicitContext([event]);let active=true,callbackError;
+    const budget=createExecutionBudget({deadlineAt:event.deadlineAt,signal:this.#assessmentAbort.signal,now:()=>Date.parse(this.#now())});
+    const check=(fn,completion)=>guard(owner=>{
+      const current=this.#coordinationInbox().get(event.id);
+      if(!active||current?.version!==event.version||current?.routing?.phase!==phase||current.status!=='pending')throw new Error('Stale coordinator routing phase');
+      if(completion&&!['read','defer'].includes(completion.kind))budget.checkResult(completion,'routing-commit');else budget.check('routing-callback');
+      if(authority!==this.#explicitAuthority([event])||!this.#recoveryOperatorAllowed(event))throw new Error('Original routing authority changed');
+      view.verify();return fn(owner);
+    });
+    const callback=fn=>{try{return check(fn);}catch(error){callbackError??=error;throw error;}};
+    const id=`operator-route:${routingDigest({projectId:this.projectId,eventId:event.id})}`;
+    const input={intent:{kind:'operator',eventId:event.id,triggerIds:[id],text:event.text.slice(0,16000),incomplete:event.text.length>16000},context:view.context,projectRoot:this.projectRoot,runId,
+      deadlineAt:event.deadlineAt,timeoutMs:Math.max(1,Date.parse(event.deadlineAt)-Date.parse(this.#now())),signal:this.#assessmentAbort.signal,
+      readContext:request=>callback(()=>view.reader.read(request)),checkpoint:()=>callback(()=>{}),
+      registerProcess:pid=>callback(owner=>{if(!Number.isSafeInteger(pid)||pid<=0||pid===process.pid)throw new Error('Invalid coordinator process');(owner.guardians??=[]).push(...childOwners(pid));this.#store.setMeta('coordinator:owner',owner);})};
+    try {
+      const result=validateExplicitRoute(await assessor.routeExplicit({...input,intent:structuredClone(input.intent),context:structuredClone(input.context)}),input,view.reader.tickets());
+      return check(owner=>{
+        if(callbackError)throw callbackError;if(!guardiansExited(owner))throw new Error('Coordinator still owns live processes; inspect before retrying');
+        if(result.kind==='read')throw new Error('Unresolved routing read');
+        if(result.kind==='defer'){
+          const current=this.#coordinationInbox().get(event.id);
+          this.#store.setMeta(`coordination:event:${event.id}`,{...current,routing:{...current.routing,phase:'legacy',deferredAt:this.#now(),reason:result.reason}});
+          return false;
+        }
+        const proof=view.verify(),target=result.ticketId&&this.#meta(result.ticketId),domain=target&&this.#store.tickets.get(target.domainId);
+        if(target&&(!this.#ticketRecoveryAuthority(target,domain,event)||!this.#policy().revalidate(domain.mandate)))throw new Error('Routing target is no longer authorized');
+        if(target)this.#assertMaterialInputTarget([...proof.ticketIds,...proof.metadataTicketIds],target,domain);
+        const trigger=this.#explicitProxy(event);let decision,ticketId;
+        if(result.kind==='accept'){
+          decision=this.#engine.decide(trigger.id,{kind:'accept',title:result.title,scope:event.text,reason:'Explicit original operator request'});
+          if(decision.kind!=='accept'||!decision.ticketId)throw new Error('Explicit routing did not create an authorized ticket');
+          ticketId=decision.ticketId;this.#recordAccepted(this.#store.tickets.get(ticketId),decision,{triggers:[trigger]});
+        } else if(result.kind==='attach'){
+          if(domain.ended?.by==='human')throw new Error('A human-stopped ticket cannot receive attached work');
+          this.#engine.attach(domain.id,trigger.id);ticketId=target.id;
+        } else if(result.kind==='stop'){
+          decision=this.#engine.decide(trigger.id,{kind:'ignore',reason:'Explicit stop routed to the original target'});
+          this.#cancelTicket(target.id,{source:event.actor.source,reason:'Explicit authenticated operator cancellation',expectedDomainId:domain.id,
+            expectedAssignmentId:latestAssignment(domain)?.id},structuredClone(event.actor),event);ticketId=target.id;
+        } else decision=this.#engine.decide(trigger.id,{kind:'ignore',reason:result.reason});
+        if(ticketId&&(proof.ticketIds.length||proof.metadataTicketIds.length)){
+          const meta=this.#meta(ticketId);this.#assertMaterialInputTarget([...proof.ticketIds,...proof.metadataTicketIds],meta);this.#retainMaterialContext(meta,proof);this.#save(meta);
+        }
+        const receiptId=`coordination:${event.id}:route`,text=result.kind==='accept'?`已建立工单 ${ticketId}，将按授权范围执行。`
+          :result.kind==='attach'?`请求已关联到现有工单 ${ticketId}。`:result.kind==='stop'?'本次请求已按授权处理停止操作。':'本次请求已处理，未创建新工单。';
+        const channel=event.source?.channel==='feishu'?operatorReplyChannel(this.#operatorFeishu(),event.source.chatId,event.source.messageId):{source:'local',thread:event.id,address:{}};
+        this.#store.setMeta(`material-message:${receiptId}`,{revision:this.getMaterialSettings().revision,destination:materialDestination(channel),route:this.#materialRoute(channel),...this.#persistMaterialProvenance(proof)});
+        this.#outbox.send({id:receiptId,kind:'reply',...(ticketId?{ticketId}:{}),channel,text});
+        const current=this.#coordinationInbox().get(event.id);
+        this.#store.setMeta(`coordination:event:${event.id}`,{...current,status:'completed',attemptActive:false,completedAt:this.#now(),
+          result:{summary:result.reason,actions:[]},routing:{...current.routing,result,triggerId:trigger.id,decisionId:decision?.id},
+          receipts:[{id:receiptId,kind:'route',result:{triggerId:trigger.id,ticketId:ticketId??null,receiptId}}],contextVersion:view.version,readSet:view.reader.records()});
+        return true;
+      },result);
+    } finally {active=false;budget.dispose();}
+  }
   async #processCoordinationEvent(event) {
     if(event.references?.management && !this.#stopping && !this.isPaused())return this.#processManagementEvent(event);
     if (this.#stopping || this.isPaused() || this.#coordinator.current().workflowMode !== 'continuous' && event.kind !== 'follow_up') return false;
@@ -1674,6 +1799,7 @@ export class ProjectRuntime {
       return fn(owner);
     });
     try {
+      if(await this.#routeOperator(event,assessor,{guard,runId}))return true;
       const eventProof = this.#store.getMeta(`material-event:${event.id}`), eventRoute = this.#materialEventRoute(event);
       if (eventProof && !this.#materialProofRouteAllowed(eventProof, eventRoute)) throw materialError('MATERIAL_ROUTE_CHANGED', 'This event belongs to a previous coordination identity');
       if (event.ticketId && !this.#materialContextAllowed(this.#store.getMeta(`ticket:${event.ticketId}`), event)) throw materialError('MATERIAL_DESTINATION_DENIED', 'This event contains material that cannot be disclosed to its coordination destination');
@@ -1697,7 +1823,7 @@ export class ProjectRuntime {
         maxReads: options.contextLimits?.maxReads ?? 3, maxBytes: options.contextLimits?.readBytes ?? 32000 });
       const materialsSettings = this.getMaterialSettings();
       const hostFactsScope=hostFactRows(this.#store,{scope:'project'}).length?`:hostfacts:${this.#projectFactsAllowed(event)?materialDigest(this.#materialEventRoute(event)):'restricted'}`:'';
-      const sessionKey = `coordinator:session:${settings.version}${promptAssembly ? `:${promptAssembly.version}` : ''}${materialSession}${hostFactsScope}`;
+      const sessionKey = `coordinator:session:${event.routing?.version===1?`deferred:${runId}:`:''}${settings.version}${promptAssembly ? `:${promptAssembly.version}` : ''}${materialSession}${hostFactsScope}`;
       const rememberMaterials = () => {
         if (!materialSession) return this.#materialProvenance();
         const provenance=this.#materialProvenance(inputProjection,
@@ -1774,7 +1900,7 @@ export class ProjectRuntime {
           }
           if (action.kind === 'request') {
             const result = this.request({ text: event.text, threadId: `coordination-${event.id}` });
-            this.#store.setMeta(`assessment-origin:${result.triggerId}`, { eventId: event.id });
+            this.#store.setMeta(`assessment-origin:${result.triggerId}`, { eventId: event.id, ...(this.#coordinationInbox().get(event.id)?.routing?.version===1?{routingVersion:1,deadlineAt:event.deadlineAt}:{}) });
             return result;
           }
           if (action.kind === 'note') {
@@ -1791,6 +1917,7 @@ export class ProjectRuntime {
       }); });
     } catch (error) {
       this.#failCoordination(event.id, String(error.message ?? error).slice(0, 4000), { settings: workRetry, expectedGeneration: event.generation, failureKind: coordinationFailure(error) });
+      if(error.contextChange)this.#store.atomic(()=>{const current=inbox.get(event.id);if(current?.generation===event.generation)this.#store.setMeta(`coordination:event:${event.id}`,{...current,lastConflict:{at:this.#now(),generation:event.generation,runId,phase:event.routing?.phase??'legacy',retryable:coordinationFailure(error)==='stale',...error.contextChange}});});
     } finally {
       this.#store.atomic(() => { const owner = this.#store.getMeta('coordinator:owner'); if (owner?.token === token && guardiansExited(owner)) this.#store.deleteMeta('coordinator:owner'); });
       this.#assessmentAbort = undefined;
@@ -1798,7 +1925,7 @@ export class ProjectRuntime {
     return true;
   }
   configureCoordinator(settings, { expectedRevision } = {}) {
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings) || ![Object.prototype, null].includes(Object.getPrototypeOf(settings)) || Object.keys(settings).some(key => !['policy','assessor','workflowMode','workRetry'].includes(key))) throw new Error('Coordinator settings accept policy, assessor, workflowMode and workRetry only');
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings) || ![Object.prototype, null].includes(Object.getPrototypeOf(settings)) || Object.keys(settings).some(key => !['policy','assessor','workflowMode','workRetry','routingMode'].includes(key))) throw new Error('Coordinator settings accept policy, assessor, workflowMode, routingMode and workRetry only');
     this.#db();
     const previous = this.#coordinator.current();
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== previous.revision) throw new Error('Coordinator revision conflict; reload before saving');
@@ -1814,7 +1941,14 @@ export class ProjectRuntime {
     }
     if (policy.mode !== 'off' && !(assessor === undefined ? previous.assessor : assessor)) throw new Error('Observation requires a configured assessor');
     if (workflowMode === 'continuous' && !(assessor === undefined ? previous.assessor : assessor)) throw new Error('Continuous coordination requires a configured assessor');
-    this.#advanceSchema(9);
+    const routingMode=settings.routingMode??previous.routingMode??'legacy';
+    if(!['legacy','explicit'].includes(routingMode))throw new Error('Invalid coordinator routingMode');
+    if(routingMode==='explicit'){
+      const selected=assessor===undefined?previous.assessor:assessor;
+      const capability=selected&&this.#harnessRegistry.createAssessor(selected);
+      if(capability?.explicitRoutingVersion!==1||typeof capability.routeExplicit!=='function')throw new Error('The selected coordinator does not support explicit routing version 1');
+    }
+    this.#advanceSchema(routingMode==='explicit'?16:9);
     return this.#coordinator.update(settings, { expectedRevision, onChange: (previous, next) => {
       const before = this.#policy(previous), after = this.#policy(next);
       this.#engine.policyChanged(before.version, after.version, policyImpact(this.#store.tickets.list(), before, after));
@@ -2062,6 +2196,74 @@ export class ProjectRuntime {
       }
     }
   }
+  async #routeCandidate(candidate, assessor, {guard,runId,links,events,recordBase}) {
+    const key=`routing-eval:${candidate.evalId}`;
+    let state=this.#store.getMeta(key);
+    if(!state){
+      state={version:this.#coordinator.current().routingMode==='explicit'&&candidate.strength==='explicit'?1:0,phase:'route'};
+      this.#store.setMeta(key,state);
+    }
+    if(state.version!==1||state.phase==='legacy')return false;
+    if(assessor.explicitRoutingVersion!==1||typeof assessor.routeExplicit!=='function')throw new Error('Explicit routing capability unavailable');
+    const view=this.#explicitContext(events,links.candidate),authority=this.#explicitAuthority(events);
+    let active=true,callbackError;
+    const check=(fn,completion)=>guard(owner=>{
+      if(!active||this.#store.getMeta(key)?.phase!=='route')throw new Error('Stale candidate routing phase');
+      if(authority!==this.#explicitAuthority(events))throw new Error('Candidate routing authority changed');
+      links.verifyAuthority();view.verify();return fn(owner);
+    },completion);
+    const callback=fn=>{try{return check(fn);}catch(error){callbackError??=error;throw error;}};
+    const deadline=this.#store.threads.get(candidate.thread.key)?.evaluating?.deadline;
+    const caps=candidate.triggers.map(trigger=>this.#store.getMeta(`assessment-origin:${trigger.id}`)?.routingVersion===1?this.#store.getMeta(`assessment-origin:${trigger.id}`)?.deadlineAt:null).filter(Boolean);
+    const deadlineAt=new Date(Math.min(Date.parse(deadline),...caps.map(Date.parse))).toISOString();
+    const budget=createExecutionBudget({deadlineAt,signal:this.#assessmentAbort.signal,now:()=>Date.parse(this.#now())});
+    const input={intent:{kind:'candidate',evalId:candidate.evalId,triggerIds:candidate.triggers.map(item=>item.id),
+      triggers:candidate.triggers.slice(0,20).map(({id,source,actor,human,addressed,at,text,threads})=>({id,source,actor,human,addressed,at,text:text.slice(0,4000),threads})),
+      incomplete:candidate.triggers.length>20||candidate.triggers.some(trigger=>trigger.text.length>4000),ticketReferences:links.candidate.ticketReferences??[]},context:view.context,projectRoot:this.projectRoot,runId,
+      deadlineAt,timeoutMs:Math.max(1,Date.parse(deadlineAt)-Date.parse(this.#now())),signal:this.#assessmentAbort.signal,
+      readContext:request=>callback(()=>view.reader.read(request)),checkpoint:()=>callback(()=>{}),
+      registerProcess:pid=>callback(owner=>{if(!Number.isSafeInteger(pid)||pid<=0||pid===process.pid)throw new Error('Invalid coordinator process');(owner.guardians??=[]).push(...childOwners(pid));this.#store.setMeta('coordinator:owner',owner);})};
+    try {
+      const result=validateExplicitRoute(await assessor.routeExplicit({...input,intent:structuredClone(input.intent),context:structuredClone(input.context)}),input,view.reader.tickets());
+      return check(owner=>{
+        if(callbackError)throw callbackError;if(!guardiansExited(owner))throw new Error('Coordinator still owns live processes; inspect before retrying');
+        if(!['read','defer'].includes(result.kind))budget.checkResult(result,'routing-commit');else budget.check('routing-defer');
+        if(result.kind==='read')throw new Error('Unresolved routing read');
+        if(result.kind==='defer'){
+          this.#store.setMeta(key,{...state,phase:'legacy',deadlineAt,reason:result.reason});return false;
+        }
+        const proof=view.verify();let targetDomainId;
+        if(result.ticketId){
+          const meta=this.#meta(this.#store.getMeta(`public:${result.ticketId}`)??result.ticketId),domain=this.#store.tickets.get(meta.domainId);
+          targetDomainId=domain.id;links.verifyAuthority(targetDomainId,result.triggerId);
+          this.#assertMaterialInputTarget([...proof.ticketIds,...proof.metadataTicketIds],meta,domain);
+          if(result.kind==='attach'){
+            const trigger=this.#store.triggers.get(result.triggerId),ready=pullAttachReady({store:this.#store,config:this.#config().github,policy:this.#policy(),trigger,domain});
+            if(!ready.ready)throw new Error('Routing target requires the original PR binding');
+          }
+        }
+        const outcome={kind:result.kind,reason:result.reason,rules:[],
+          ...(result.kind==='accept'?{title:result.title,scope:candidate.triggers.map(item=>item.text).join('\n\n')}:{}),
+          ...(['attach','ignore'].includes(result.kind)?{triggerId:result.triggerId}:{}),...(targetDomainId?{ticketId:targetDomainId}:{})};
+        const applied=applyAssessment({engine:this.#engine,store:this.#store,candidate:result.kind==='stop'?{...links.candidate,triggers:[candidate.triggers.find(item=>item.id===result.triggerId),...candidate.triggers.filter(item=>item.id!==result.triggerId)]}:links.candidate,outcome,policy:this.#policy(),
+          onAccepted:(domain,decision,input)=>{
+            this.#recordAccepted(domain,decision,input);
+            if(proof.ticketIds.length||proof.metadataTicketIds.length){const meta=this.#meta(domain.id);this.#assertMaterialInputTarget([...proof.ticketIds,...proof.metadataTicketIds],meta,domain);this.#retainMaterialContext(meta,proof);this.#save(meta);}
+          }});
+        if(!applied.applied)throw new Error('Routing evaluation no longer current');
+        if(applied.kind==='attach'){
+          const meta=this.#meta(this.#store.getMeta(`public:${applied.ticket.id}`)??applied.ticket.id);
+          if(proof.ticketIds.length||proof.metadataTicketIds.length){this.#retainMaterialContext(meta,proof);this.#save(meta);}
+          const trigger=candidate.triggers.find(item=>item.id===applied.triggerId),budget=this.#botReviewGate(trigger,{ticketId:meta.id,reserve:true});
+          if(!budget.allowed)throw new Error('Routing input budget is no longer available');
+        }
+        const record={...recordBase,status:'finished',outcome,result:applied,routingVersion:1,readSet:view.reader.records(),contextVersion:view.version,
+          materialProjectionVersion:1,materialSources:proof.ticketIds,materialMetadataSources:proof.metadataTicketIds,materialContentVersions:proof.contentVersions,at:this.#now()};
+        this.#store.setMeta(`assessment:${candidate.evalId}`,record);this.#assessmentReceipt(candidate,record);
+        this.#store.setMeta(key,{...state,phase:'completed',result,deadlineAt});return true;
+      },result);
+    } finally {active=false;budget.dispose();}
+  }
   async #assess(candidate) {
     if (this.#stopping || this.isPaused()) throw new Later('Coordination is paused or stopping');
     const settings = this.#coordinator.current();
@@ -2108,14 +2310,17 @@ export class ProjectRuntime {
       materialRevision: this.getMaterialSettings().revision, feishu: this.#config().feishu, github: this.#config().github,
       origins: candidate.triggers.map(trigger => ({ trigger: this.#store.triggers.get(trigger.id), origin: this.#assessmentOrigin(trigger.id)?.actor })),
       routes: materialEvents?.map(event => ({ channel: this.#materialEventChannel(event), route: this.#materialEventRoute(event) })) });
-    const guard = fn => {
+    const guard = (fn, completion) => {
       try { return this.#store.atomic(() => {
         const owner = this.#store.getMeta('coordinator:owner');
         if (owner?.token !== token || this.#assessmentAbort.signal.aborted || this.#policy().version !== candidate.policyVersion) rejectCallback(new Error('Stale coordinator callback'));
         const held = this.#engine.candidate(candidate.triggers[0].id);
         if (held?.evalId !== candidate.evalId) rejectCallback(new Later('Assessment evaluation has been superseded'));
         const evaluation = this.#store.threads.get(candidate.thread.key)?.evaluating;
-        if (evaluation?.delivered && evaluation.deadline <= this.#now()) rejectCallback(new Later('Assessment deadline expired'));
+        if (evaluation?.delivered && evaluation.deadline <= this.#now()) {
+          const completionBudget=createExecutionBudget({deadlineAt:evaluation.deadline,now:()=>Date.parse(this.#now())});
+          try{completionBudget.checkResult(completion,'assessment-commit');}catch{rejectCallback(new Later('Assessment deadline expired'));}finally{completionBudget.dispose();}
+        }
         // Preserve the exact rejected supplemental input before a batch-wide
         // authorization fingerprint can attribute its failure to the primary.
         this.#assertRetainedFeishuInputs(candidate, rejectCallback);
@@ -2150,6 +2355,7 @@ export class ProjectRuntime {
       inputProvenance=this.#materialProvenance(...materialEvents.map(event=>this.#materialEventProvenance(event)));
       for(const event of materialEvents)this.#assertMaterialDisclosure([...inputProvenance.ticketIds,...inputProvenance.metadataTicketIds],materialDestination(this.#materialEventChannel(event)),{fresh:false});
       if(materialEvents.some(event=>this.#materialEventProjection(event).stale))throw materialError('MATERIAL_CHANGED','Earlier request context is no longer current; inspect it before reassessment');
+      if(await this.#routeCandidate(candidate,assessor,{guard,runId,links,events:materialEvents,recordBase}))return;
       const materialAllowed = meta => materialEvents.every(event => this.#materialContextAllowed(meta, event));
       const ticketMeta=ticket=>this.#store.getMeta(`ticket:${this.#store.getMeta(`public:${ticket.id}`)??ticket.id}`);
       const allowedTickets = links.candidate.tickets.filter(ticket => materialAllowed(ticketMeta(ticket)));
@@ -2185,7 +2391,7 @@ export class ProjectRuntime {
         return rows;
       }, {exposed:modelTickets.map(ticket=>({resource:'tickets',id:ticket.id}))});
       const refreshed = candidate.triggers.some(trigger => { const state = refreshState(this.#store, trigger.id); return state.refreshesUsed > 0 || state.cycle !== 'initial'; });
-      const sessionKey=`coordinator:session:${settings.version}${promptAssembly?`:${promptAssembly.version}`:''}${materialSession ? `:candidate-view-2${materialSession}` : ''}${refreshed ? `:refresh:${runId}` : ''}`;
+      const sessionKey=`coordinator:session:${this.#store.getMeta(`routing-eval:${candidate.evalId}`)?.version===1?`deferred:${runId}:`:''}${settings.version}${promptAssembly?`:${promptAssembly.version}`:''}${materialSession ? `:candidate-view-2${materialSession}` : ''}${refreshed ? `:refresh:${runId}` : ''}`;
       const savedSession=this.#store.getMeta(sessionKey),savedSessionProof=this.#store.getMeta(`material-session:${sessionKey}`);
       // Never resume opaque model history without its host disclosure proof.
       // Starting clean is not a failed assessment and spends no refresh budget.
@@ -2219,9 +2425,12 @@ export class ProjectRuntime {
         recordBase.materialRoutes=materialEvents.map(event=>this.#materialEventRoute(event));return provenance;
       };
       guard(()=>rememberMaterials());
-      outcome = await assessor.assess({ candidate:assessmentCandidate, projectRoot: this.projectRoot, runId,
+      const routeCap=this.#store.getMeta(`routing-eval:${candidate.evalId}`)?.deadlineAt;
+      const originCaps=candidate.triggers.map(trigger=>this.#store.getMeta(`assessment-origin:${trigger.id}`)).filter(origin=>origin?.routingVersion===1).map(origin=>origin.deadlineAt);
+      const inheritedDeadline=new Date(Math.min(Date.parse(this.#store.threads.get(candidate.thread.key)?.evaluating?.deadline),...originCaps.map(Date.parse),...(routeCap?[Date.parse(routeCap)]:[]))).toISOString();
+      outcome = await assessor.assess({ ...(routeCap||originCaps.length?{deadlineAt:inheritedDeadline}:{}), candidate:assessmentCandidate, projectRoot: this.projectRoot, runId,
         signal: this.#assessmentAbort.signal, rules: settings.policy.rules,
-        timeoutMs: Math.max(1, Date.parse(this.#store.threads.get(candidate.thread.key)?.evaluating?.deadline) - Date.parse(this.#now())),
+        timeoutMs: Math.max(1, Date.parse(inheritedDeadline) - Date.parse(this.#now())),
         onAssessmentAttempt: update => guard(() => {
           progress = { attempts: update.attempts, corrections: update.corrections, retries: update.retries ?? 0, phase: update.phase };
           this.#store.setMeta(`assessment:${candidate.evalId}`, { ...recordBase, ...progress, status: 'running', at: this.#now() });
@@ -2256,6 +2465,7 @@ export class ProjectRuntime {
         return result;
       };
       const result = guard(()=>{
+        if((routeCap||originCaps.length)&&Date.parse(inheritedDeadline)<=Date.parse(this.#now()))throw Object.assign(new Error('Routing assessment deadline expired'),{code:'EXECUTION_BUDGET_EXHAUSTED'});
         if (callbackFailure()) throw callbackFailure();
         this.#assertRetainedFeishuInputs(candidate);
         links.verify(...attachmentTarget());

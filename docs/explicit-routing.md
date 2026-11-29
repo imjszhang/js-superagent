@@ -1,0 +1,111 @@
+# Explicit request routing (version 1)
+
+`routingMode: "explicit"` is an opt-in coordinator setting. Its default is `legacy`.
+It separates the decision to accept an explicit request from the full coordinator
+that handles questions, human answers, recovery, management and notifications.
+A successful routing receipt confirms a ticket, not a business queue or completed
+external delivery. Applications keep their own queues and schedules.
+
+```js
+const {settings} = runtime.coordinatorStatus();
+runtime.configureCoordinator({routingMode: 'explicit'}, {
+  expectedRevision: settings.revision,
+});
+```
+
+The selected assessor must implement both `explicitRoutingVersion: 1` and the
+read-only `routeExplicit(input)` method. Codex App-server, DSH SDK and Cursor
+assessors use the same versioned output contract and bounded turn loop. Existing
+custom assessors remain valid in legacy mode; enabling explicit mode without the
+capability fails before changing configuration. CLI `coordinator set` and online
+coordinator settings accept the same public setting, with revision checking.
+
+An adapter returns all six fields, using `null` where irrelevant:
+
+```js
+{
+  kind: 'accept', // accept | attach | stop | ignore | defer | read
+  triggerId: input.intent.triggerIds[0],
+  ticketId: null,
+  title: 'Short label for the original request',
+  reason: 'The user explicitly requested this work',
+  read: null,
+}
+```
+
+Only accept has a title. Attach and stop must name a target obtained from a host
+`readContext` call. A read has only its reason and a `CoordinationReadRequest`;
+a defer has only its reason. Neither carries a domain action or a reply. The
+model cannot supply actor, scope, permission, execution configuration or arbitrary
+trigger identities. Similar subject alone is not an attachment. Truncated inputs
+must defer to the full coordinator. Invalid output, failed reads, timeout and host
+refusal do not cause an automatic fallback.
+
+Each new operator event created in explicit mode retains its versioned routing
+marker. Older pending/failed events keep the legacy contract. Source candidates
+fix their routing contract at first assessment; inferred candidates remain legacy.
+Operator acceptance creates a deterministic project/event proxy only inside the
+commit transaction. Its origin is saved before domain reception and ticket
+metadata. Original text supplies the mandate; the model title only labels it.
+The original Feishu identity and reply destination remain authoritative. An
+already accepted input cannot create another ticket. All receipt and domain
+changes commit atomically.
+
+Source routing retains the original Trigger and Eval. Accept covers the original
+candidate batch, attach and ignore consume the selected input, and stop uses the
+selected explicit input and target. It does not split a batch into invented
+requests. The host rechecks policy, source revisions, candidate membership,
+thread/target authority and material destinations at commit.
+
+A defer is a persisted one-way transition into the full existing coordinator or
+candidate assessor. Retry/reopen cannot return it to routing. The next phase gets
+a fresh native session and the original strict context checks; it inherits the
+effective deadline. An operator-origin candidate also retains the originating
+explicit cycle's deadline cap. Manual coordination retry creates a new cycle
+under the existing retry rules; no automatic recovery is added by this mode.
+
+## Context and stale decisions
+
+The default projection contains the bounded original input, same-source operator
+conversation, project host facts and necessary ticket identities. Running state,
+recovery tokens and full domain fingerprints are excluded from initial identity
+cards. The first 20 candidate identities are sorted; omitted counts are explicit.
+The host checks exactly the supplied projection and every bounded read, including
+query membership, missing records and pagination. Attach/stop require an actual
+target read. A changed unrelated ticket outside that projection does not invalidate
+an independent acceptance; an observed target or read dependency still does.
+
+A routing attempt never resumes an older native session. Reads and format repairs
+may continue only within the same attempt. Material configuration/identity is
+checked globally, while content/freshness checks follow only exposed provenance.
+The existing strict coordinator paths for reports and replies are unchanged.
+Conflict records contain identifiers and version digests, not material content.
+Source context refresh retains the existing two-refresh limit; operator retries
+retain the configured attempt limit and original effective deadline.
+
+Budget covers slots, native startup, reads, corrections and phase transitions.
+Final results with an internal native completion receipt may finish process
+cleanup after the deadline; all current authorization and dependency checks still
+run before commit. Custom late results without that receipt are rejected. Reads,
+defer and repair cannot use the receipt to start another expired model call.
+Ownership is retained until process cleanup finishes.
+
+## Compatibility and adoption
+
+Enabling explicit mode advances the state schema from 15 to 16 and records minimum
+runtime `0.16.0-alpha.0`. Ordinary initialization/upgrade in legacy mode remains
+schema 15. The new reader accepts both; older schema-15 readers reject schema 16.
+Switching the configuration back to legacy does not downgrade the database or
+rewrite retained events. Stop old writers before enabling the mode; do not restore
+an old database over new inputs, decisions or sent receipts.
+
+The public capability belongs to the assessor object returned by a registered
+Harness adapter, not to an application-specific command. No URL, collection,
+video, business queue or third-party delivery routing is built into this contract.
+Applications can adopt it through public settings while preserving their own
+batch cadence and independent data model.
+
+Validation includes `explicit-routing-contract.test.mjs`,
+`explicit-routing-runtime.test.mjs`, shared output schemas, and existing operator,
+candidate-link, material-context and coordination retry suites. Offline fixtures
+prove host contracts, not live provider latency or downstream business delivery.

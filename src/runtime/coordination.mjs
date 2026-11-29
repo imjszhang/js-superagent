@@ -45,6 +45,8 @@ export function normalizeWorkRetry(value = {}) {
 }
 export function coordinationFailure(error) {
   const message = String(error?.message ?? error);
+  if(error?.failureKind==='stale'||error?.code==='assessment_context_changed')return 'stale';
+  if(error?.code==='EXECUTION_BUDGET_EXHAUSTED')return 'exhausted';
   if (/Stale coordinator|context or policy changed|Context record changed/.test(message)) return 'stale';
   // Authentication failures always win over an inconsistent provider status/code.
   if (['AUTH', 'UNAUTHORIZED', 'FORBIDDEN'].includes(error?.code) || [401, 403].includes(error?.statusCode)) return 'inspection';

@@ -614,7 +614,7 @@ export declare class ProjectRuntime {
   deliverTicket(id:string): Promise<Record<string,unknown>|OwnerControlReceipt>;
   request(input: {text: string; threadId?: string}): {triggerId: string; threadId: string};
   coordinatorStatus(): {settings: CoordinatorSettings; active: boolean; history: CoordinatorSettings[]};
-  configureCoordinator(settings: Pick<Partial<CoordinatorSettings>, 'policy'|'assessor'|'workflowMode'> & {workRetry?:Partial<CoordinationRetrySettings>}, options: {expectedRevision:number}): CoordinatorSettings;
+  configureCoordinator(settings: Pick<Partial<CoordinatorSettings>, 'policy'|'assessor'|'workflowMode'|'routingMode'> & {workRetry?:Partial<CoordinationRetrySettings>}, options: {expectedRevision:number}): CoordinatorSettings;
   /** Queue only; explicit runNext/start processes messages in continuous mode. */
   coordinate(input:{text:string;id?:string;management?:ManagementIntent}):CoordinationEvent;
   /** Requeue the same failed event; does not start a model or replay completed actions. */
@@ -794,7 +794,17 @@ export interface HarnessAssessorFactory {
   validate?(options:Record<string,unknown>,context:{role:HarnessRole}):Record<string,unknown>;
   create(options:Record<string,unknown>):HarnessAssessor;
 }
+export interface ExplicitRoutingResult {
+  kind:'accept'|'attach'|'stop'|'ignore'|'defer'|'read';triggerId:string|null;ticketId:string|null;title:string|null;reason:string;read:CoordinationReadRequest|null;
+}
+export interface ExplicitRoutingInput extends CoordinationInput {
+  intent:{kind:'operator'|'candidate';triggerIds:string[];eventId?:string;evalId?:string;text?:string;incomplete?:boolean;triggers?:unknown[];ticketReferences?:unknown[]};
+  context:Record<string,unknown>;projectRoot:string;runId:string;deadlineAt:string;signal:AbortSignal;
+  registerProcess(pid:number):void;checkpoint(session:DriverSession):void;
+}
 export interface HarnessAssessor {
+  explicitRoutingVersion?:1;
+  routeExplicit?(input:ExplicitRoutingInput):Promise<ExplicitRoutingResult>;
   assess(input:Record<string,unknown>):Promise<Record<string,unknown>>;
   handleEvent?(input:CoordinationInput):Promise<CoordinationResult>;
   /** Read-only classification; the host separately verifies authorization and provisions any workspace. */
@@ -1032,6 +1042,7 @@ export interface CoordinatorSettings {
   revision: number; version: string; policy: Record<string, unknown> & {sourceRows?:PolicySourceRow[]};
   assessor: HarnessExecution | null;
   workflowMode?:'candidates'|'continuous';
+  routingMode?:'legacy'|'explicit';
   workRetry?:CoordinationRetrySettings;
   at: string | null;
 }
@@ -1047,6 +1058,8 @@ export interface CoordinationEvent {
   status:'pending'|'recorded'|'completed'|'failed'|'unsupported';createdAt:string;attempts:number;
   result?:CoordinationResult;receipts:Array<{id:string;kind:string;result:unknown}>;error?:string;
   generation?:number;cycleAttempts?:number;deadlineAt?:string|null;nextAt?:string|null;attemptActive?:boolean;
+  routing?:{version:1;phase:'route'|'legacy';deferredAt?:string;reason?:string;result?:ExplicitRoutingResult;triggerId?:string;decisionId?:string};
+  lastConflict?:Record<string,unknown>;
   failureKind?:'stale'|'transient'|'inspection'|'unsupported'|'exhausted';
   history?:Array<{at:string;kind:'failure'|'manual-retry';failureKind?:string;attempt?:number;nextAt?:string|null;error?:string}>;
   readSet?:Array<{request:CoordinationReadRequest;version:string}>;
@@ -1054,6 +1067,8 @@ export interface CoordinationEvent {
 export function driverCapabilities(driver?: AgentDriver): DriverCapabilities;
 export function createCodexAssessor(options?: {driver?:'codex-app-server';executable?:string;model?:string;prompt?:string;timeoutMs?:number;startupTimeoutMs?:number;killGraceMs?:number;contextLimits?:ContextLimits}): {
   assess(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+  explicitRoutingVersion:1;
+  routeExplicit(input:ExplicitRoutingInput):Promise<ExplicitRoutingResult>;
   handleEvent(input:CoordinationInput):Promise<CoordinationResult>;
   inspectContinuation(input:ContinuationInspectionInput):Promise<ContinuationDecision>;
 };

@@ -304,7 +304,7 @@ export async function createManagementServer(runtime, {
             else if (url.pathname === '/api/coordinator') {
               onlyFields(body, ['settings', 'expectedRevision']);
               if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0) throw failure(400, 'expectedRevision is required');
-              onlyFields(body.settings, ['policy', 'assessor', 'workflowMode', 'workRetry']);
+              onlyFields(body.settings, ['policy', 'assessor', 'workflowMode', 'workRetry', 'routingMode']);
               const settings = structuredClone(body.settings);
               if (settings.assessor) {
                 const current = await runtimeMethod(runtime, 'coordinatorStatus');

@@ -74,7 +74,7 @@ const help = `js-superagent --project <directory> <command>
   reevaluate <trigger>  Return a saved trigger to coordination
   request-status <id>   Ask the Worker for current task status
   coordinator status     Inspect coordinator settings and revision history
-  coordinator set <file> <revision>  Save trusted JSON settings with revision check
+  coordinator set <file> <revision>  Save trusted JSON settings with revision check (routingMode: legacy|explicit)
   status                 List tickets
   show <id>              Read a ticket, inputs and reports
   reply <id> <text>      Queue follow-up input (does not change scope)

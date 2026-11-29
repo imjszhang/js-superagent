@@ -1,3 +1,4 @@
+import { explicitRoutingSchema } from '../src/runtime/explicit-routing.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { workerReportSchema } from '../src/drivers/codex-app-server.mjs';
@@ -19,7 +20,7 @@ function strictObjects(schema, path, found = []) {
 }
 
 test('every model output schema lists all properties as required', () => {
-  for (const [name, schema] of Object.entries({ workerReportSchema, candidateAssessmentSchema, continuationSchema, workEventSchema, workEventTurnSchema })) {
+  for (const [name, schema] of Object.entries({ workerReportSchema, candidateAssessmentSchema, continuationSchema, workEventSchema, workEventTurnSchema, explicitRoutingSchema })) {
     assert.deepEqual(strictObjects(schema, name), [], name);
   }
 });

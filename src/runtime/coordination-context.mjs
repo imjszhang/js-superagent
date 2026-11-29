@@ -70,7 +70,12 @@ export function createCoordinationReader(store, { ticketCard, projectFacts = () 
       return structuredClone(result);
     },
     verify() {
-      for (const item of readSet) if (calculate(item.request, false).version !== item.version) throw new AssessmentContextChanged('read-set-version');
+      for (const item of readSet) {
+        const currentVersion = calculate(item.request, false).version;
+        if (currentVersion !== item.version) throw Object.assign(new AssessmentContextChanged('read-set-version'), {
+          contextChange: {resource:item.request.resource,id:item.request.recordId ?? null,changeKind:'read-set',previousVersion:item.version,currentVersion},
+        });
+      }
       return true;
     },
     tickets() { return [...tickets.values()]; },

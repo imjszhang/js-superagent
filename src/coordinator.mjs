@@ -15,11 +15,11 @@ export { createCursorAssessor } from './harness/adapters/cursor-agent.mjs';
 export class CoordinatorRegistry {
   constructor(store, { validateAssessor = validateCoordinatorConfig } = {}) { this.store = store; this.validateAssessor = validateAssessor; }
   current() {
-    return this.store.getMeta('coordinator:settings') ?? { revision: 0, version: 'coordinator-disabled-v1', policy: validatePolicyConfig({}), assessor: null, workflowMode: 'candidates', at: null };
+    return this.store.getMeta('coordinator:settings') ?? { revision: 0, version: 'coordinator-disabled-v1', policy: validatePolicyConfig({}), assessor: null, workflowMode: 'candidates', routingMode: 'legacy', at: null };
   }
   history() { return this.store.listMeta('coordinator:revision:').map(row => row.value).sort((a, b) => a.revision - b.revision); }
   update(value, { expectedRevision, onChange } = {}) {
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['policy', 'assessor', 'workflowMode', 'workRetry'].includes(key))) throw new Error('Coordinator settings accept policy, assessor, workflowMode and workRetry only');
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['policy', 'assessor', 'workflowMode', 'workRetry', 'routingMode'].includes(key))) throw new Error('Coordinator settings accept policy, assessor, workflowMode, routingMode and workRetry only');
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('expectedRevision is required');
     return this.store.atomic(() => {
       const previous = this.current();
@@ -30,9 +30,11 @@ export class CoordinatorRegistry {
       if (!['candidates', 'continuous'].includes(workflowMode)) throw new Error('Coordinator workflowMode must be candidates or continuous');
       if (policy.mode !== 'off' && !assessor) throw new Error('Observation requires a configured assessor');
       if (workflowMode === 'continuous' && !assessor) throw new Error('Continuous coordination requires a configured assessor');
+      const routingMode = value.routingMode ?? previous.routingMode ?? 'legacy';
+      if (!['legacy','explicit'].includes(routingMode)) throw new Error('Invalid coordinator routingMode');
       const workRetry = normalizeWorkRetry(value.workRetry ?? previous.workRetry);
-      const version = `coordinator-v1:${createHash('sha256').update(JSON.stringify({ policy, assessor, ...(workflowMode === 'continuous' ? { workflowMode } : {}) })).digest('hex').slice(0, 24)}`;
-      const next = { revision: previous.revision + 1, version, policy, assessor, workflowMode, workRetry, at: new Date().toISOString() };
+      const version = `coordinator-v1:${createHash('sha256').update(JSON.stringify({ policy, assessor, ...(workflowMode === 'continuous' ? { workflowMode } : {}), ...(routingMode === 'explicit' ? {routingMode} : {}) })).digest('hex').slice(0, 24)}`;
+      const next = { revision: previous.revision + 1, version, policy, assessor, workflowMode, routingMode, workRetry, at: new Date().toISOString() };
       this.store.setMeta('coordinator:settings', next); this.store.setMeta(`coordinator:revision:${next.revision}`, next);
       onChange?.(previous, next);
       return next;
