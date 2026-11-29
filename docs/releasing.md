@@ -2,9 +2,7 @@
 
 ## Current status
 
-Version `0.15.0-alpha.21` is the next release candidate. It adds the [existing-state observer](project-observer.md); publication and consumer deployment must be verified separately.
-
-Version `0.15.0-alpha.20` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. Its separate startup timeout for Codex `thread/start` and `thread/resume` requests and its scheduling changes are described in [the changelog](../CHANGELOG.md) and [scheduling validation](scheduling-validation.md). The [publication record below](#0150-alpha20-publication) identifies the source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
+Version `0.15.0-alpha.21` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. It adds the [existing-state observer](project-observer.md), which reuses a read-only session without initializing or recovering execution state. Native file events remain hints; the host owns periodic reconciliation and invalid-session recovery. The [publication record below](#0150-alpha21-publication) identifies the exact source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
 The first standalone release is `0.14.0-alpha.0`, intended for the `alpha` dist-tag. It is not a stable 1.0 release. The original implementation's version is retained rather than resetting history. The project is MIT-licensed; bundled upstream MIT notices must remain in every package.
 
@@ -27,7 +25,7 @@ The CI workflow performs the same preparation and retains an artifact. It cannot
 
 Update CHANGELOG, then use `npm version <exact-version> --no-git-tag-version` so package.json and package-lock.json agree. Keep prereleases on alpha/beta/rc as appropriate in publishConfig.tag; only a stable release uses latest. Run preparation, commit and push, and regenerate the final artifact from that commit. Do not reuse a version that already exists on npm.
 
-Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.20 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
+Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.21 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
 
 ## Trusted publishing from GitHub
 
@@ -126,3 +124,31 @@ Validation was kept separate by scope:
 - The independent Collector acceptance passed **151/151** against the final candidate's identical bytes, including component contract tests. Core collection was also checked without the skill or automation packages. These isolated checks do not establish live model execution, transcription, Flomo delivery or Feishu batch notification; deployment and real business acceptance remain consumer-owned records.
 
 Local filesystem-observer checks failed on both the candidate and its baseline on one host; the full release CI passed those checks. That host observation is retained as a local validation limit, not a failed publication or a claim that every local test passed. Scheduling behavior and bounded performance observations are detailed in [scheduling validation](scheduling-validation.md).
+
+## 0.15.0-alpha.21 publication
+
+Published 2026-11-29 through [attempt 2 of the trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46236724997/attempts/2) from clean source commit [`e4b56c9750e70578fe67762d307e8c79e85c13ad`](https://github.com/imjszhang/js-superagent/commit/e4b56c9750e70578fe67762d307e8c79e85c13ad). At verification, `alpha` pointed to `0.15.0-alpha.21`; historical `latest` remained `0.14.0-alpha.0`.
+
+The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.15.0-alpha.21) retain the exact [npm archive](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.21/js-superagent-0.15.0-alpha.21.tgz) and [preparation manifest](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.21/manifest.json). The manifest records this source commit and `sourceDirty: false`. Its `published: false` field describes preparation; the successful workflow and registry checks establish publication independently.
+
+| Published artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.15.0-alpha.21` |
+| Archive SHA-256 | `6176d4760b9ef2e7099736ec52d6141dfe90322c79f447eacf7df4033e314676` |
+| Registry integrity | `sha512-Q4X3wUeybaMlQRIijnzfAF/bSp0vgFeehA7tDabw0z9OfKGDJJy6yZ0mQPdz/peuJjhpXeqCs2tAzRilg6bo5g==` |
+| Manifest SHA-256 | `4076aa65d05082c76e3d68382149e7fdbd148febdad3640cbe29ee8c6fc82a46` |
+
+The registry archive, publishing workflow artifact and final locally tested candidate were byte-identical. A fresh registry consumer on Node 24.22.1 and npm 11.19.1 installed the exact version with lifecycle scripts disabled and verified the package-lock integrity. The public observer capability returned version 1, opening a missing project state failed without initializing it, and `--version` returned the exact package version without creating runtime state.
+
+`npm audit signatures --json --include-attestations` returned empty `invalid` and `missing` lists and verified the package's signed attestations. The verified SLSA payload matched the independently inspected provenance: archive digest, repository, source commit, `.github/workflows/publish.yml`, `refs/heads/main` and workflow run `46236724997`, attempt 2.
+
+Validation was kept separate by scope:
+
+- The successful publishing attempt passed **1,826 Node tests**, **154 core tests**, **154 SQLite tests**, build/declaration checks, upstream provenance and clean-package checks on Node 24.
+- The storage, Store query, Effects and project-observer group passed **44/44** on the minimum supported Node **22.13.0**, including missing/replaced-state rejection and unchanged-state observation. This focused check does not claim a full runtime suite on Node 22.
+- The generic `js-superagent-skill` consumer passed **59/59** on Node 22.13.0 with the final SDK archive and the `js-longrun@0.2.0-alpha.5` candidate. It covered standard component loading, actual SDK peer resolution and public observer/reconciliation contracts, including progress when native file hints are suppressed. The generic suite contains no host application's business code.
+- An independent host application's acceptance suite passed **164/164** on Node 24 against the same component candidates. These isolated consumer checks are separate from registry installation and do not establish a production deployment or real model/channel delivery.
+
+The [first publishing attempt](https://github.com/imjszhang/js-superagent/actions/runs/46236724997/attempts/1) failed during preparation: **1,825/1,826** Node tests passed, with the existing `test/jobs.test.mjs:32` guardian-count assertion failing. The publishing job was skipped. The same source had passed [main CI](https://github.com/imjszhang/js-superagent/actions/runs/46236670363), and the original jobs test file passed **19/19** in a focused local rerun. After inspecting the failed job and the exact registry version's 404 response, only the failed workflow jobs were rerun at the same source commit. Attempt 2 passed the complete preparation and published successfully; no source, test timeout or skip was changed for the rerun.
+
+The initial local full check also recorded timing failures/cancellations under parallel load and three previously observed native-filesystem test failures. Without changing timeouts or adding skips, the affected non-native files passed **100/100** when rerun serially; the core, SQLite and package checks passed separately. Those results do not turn the original local full check into a passing run. The full successful CI preparation and these local limits are recorded separately. Deployment, live notifications and a host's business schedule remain consumer-owned acceptance work.
