@@ -2,9 +2,9 @@
 
 ## Current status
 
-Version `0.15.0-alpha.22` is the next release candidate. It fixes Codex coordinator compatibility with normal `contextCompaction` lifecycle notifications while preserving tool isolation, scoped event validation and inspection-only handling for rejected protocol events. See [the Codex adapter](codex-driver.md#执行与恢复). Publication and deployment require their own verification.
+Version `0.15.0-alpha.22` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. It fixes Codex coordinator compatibility with normal `contextCompaction` lifecycle notifications while preserving tool isolation, scoped event validation and inspection-only handling for rejected protocol events. See [the Codex adapter](codex-driver.md#执行与恢复) and the [publication record below](#0150-alpha22-publication). Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
-Version `0.15.0-alpha.21` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. It adds the [existing-state observer](project-observer.md), which reuses a read-only session without initializing or recovering execution state. Native file events remain hints; the host owns periodic reconciliation and invalid-session recovery. The [publication record below](#0150-alpha21-publication) identifies the exact source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
+Version `0.15.0-alpha.21` introduced the [existing-state observer](project-observer.md), which reuses a read-only session without initializing or recovering execution state. Native file events remain hints; the host owns periodic reconciliation and invalid-session recovery. Its [publication record below](#0150-alpha21-publication) identifies the exact source, workflow, archive and verification evidence.
 
 The first standalone release is `0.14.0-alpha.0`, intended for the `alpha` dist-tag. It is not a stable 1.0 release. The original implementation's version is retained rather than resetting history. The project is MIT-licensed; bundled upstream MIT notices must remain in every package.
 
@@ -154,3 +154,30 @@ Validation was kept separate by scope:
 The [first publishing attempt](https://github.com/imjszhang/js-superagent/actions/runs/46236724997/attempts/1) failed during preparation: **1,825/1,826** Node tests passed, with the existing `test/jobs.test.mjs:32` guardian-count assertion failing. The publishing job was skipped. The same source had passed [main CI](https://github.com/imjszhang/js-superagent/actions/runs/46236670363), and the original jobs test file passed **19/19** in a focused local rerun. After inspecting the failed job and the exact registry version's 404 response, only the failed workflow jobs were rerun at the same source commit. Attempt 2 passed the complete preparation and published successfully; no source, test timeout or skip was changed for the rerun.
 
 The initial local full check also recorded timing failures/cancellations under parallel load and three previously observed native-filesystem test failures. Without changing timeouts or adding skips, the affected non-native files passed **100/100** when rerun serially; the core, SQLite and package checks passed separately. Those results do not turn the original local full check into a passing run. The full successful CI preparation and these local limits are recorded separately. Deployment, live notifications and a host's business schedule remain consumer-owned acceptance work.
+
+## 0.15.0-alpha.22 publication
+
+Published 2026-11-29 through [attempt 1 of the trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46245594286/attempts/1) from clean source commit [`98a40f2b8dffc15ba86fb2e3a103e879ab323489`](https://github.com/imjszhang/js-superagent/commit/98a40f2b8dffc15ba86fb2e3a103e879ab323489). Both preparation and publication succeeded on that first attempt. At verification, `alpha` pointed to `0.15.0-alpha.22`; historical `latest` remained `0.14.0-alpha.0`.
+
+The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.15.0-alpha.22) retain the exact [npm archive](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.22/js-superagent-0.15.0-alpha.22.tgz) and [preparation manifest](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.22/manifest.json). The manifest records the same source commit and `sourceDirty: false`; `published: false` describes preparation, while the workflow and registry verification establish publication independently. Later documentation commits do not replace this release source or its artifacts.
+
+| Published artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.15.0-alpha.22` |
+| Archive SHA-256 | `4078e73d75c542376d5f0379e5a84e2cc54ab6df330b27705151ab01c92b7a80` |
+| Registry integrity | `sha512-iCEuDP5gBYKKgTPhnOV0PDUBcimpNi9ABZDtewsZ0oA5398yQSybK8DHYzDEk7z4bPX1+H5ZtYg24q5PdpaKKg==` |
+| Manifest SHA-256 | `c86e05f363b03771c27a69be2aa2a43302233ffd7a95f3df539ed00c5b2c4441` |
+
+The registry archive, publishing workflow artifact and final locally tested candidate were byte-identical. An isolated registry consumer on Node 24.22.1 and npm 11.19.1 installed the exact version with lifecycle scripts disabled and verified the lockfile integrity. SDK loading and the public observer capability passed; opening missing state failed without initialization, and the CLI returned the exact version without creating runtime state.
+
+`npm audit signatures --json --include-attestations` returned empty `invalid` and `missing` lists and verified the package's signed attestations. The verified SLSA payload matched the independently inspected archive digest, repository, source commit, `.github/workflows/publish.yml`, `refs/heads/main` and workflow run `46245594286`, attempt 1. An exact-version registry query initially returned HTTP 404 while the original publishing job was still running. Verification waited for availability; no second publication or workflow rerun was attempted.
+
+Validation was kept separate by scope:
+
+- The official publishing workflow log records **1,838/1,838 Node tests**, with **0 failures, 0 cancellations and 0 skips**, plus **154/154 core tests**, **154/154 SQLite tests**, build/declaration checks, upstream provenance and clean-package checks on Node 24.
+- Focused adapter/runtime checks passed **52/52** on Node 24. The **12/12** new compaction regressions also passed on minimum-supported Node **22.13.0**, with no skips. They cover candidate assessment, a resumed notification session, malformed/foreign/request frames, tool denial, inspection-only runtime failure handling and cancellation cleanup; this is not a full runtime suite on Node 22 or a real-model/channel acceptance claim.
+- The generic `js-superagent-skill` consumer passed **59/59** on Node 22.13.0 with the final SDK archive and the published `js-longrun@0.2.0-alpha.5` archive. An independent host application's acceptance suite passed **164/164** on Node 24. Both had no skips and verified standard component binding, exact archive/lock integrity and a single resolved SDK peer. The generic suite contains no host application's business code.
+
+The original local parallel Node run recorded **1,818 passes, 9 failures and 11 cancellations out of 1,838**, with no skips. All **14** affected, unchanged test files were rerun serially without editing assertions or timeouts: **101/104 passed**, with no cancellations or skips; only the three previously observed native-file-event tests in `test/state-watch.test.mjs` remained failed on that host. The core, SQLite and package checks passed separately. These local limits remain separate from the fully passing official release preparation.
+
+This release changes only the Codex coordinator's protocol-event handling and diagnostics. It preserves the existing coordination-context freshness checks and retry policy. Deployment, recovery of an already failed notification, real channel delivery and consumer business schedules require their own acceptance records.
