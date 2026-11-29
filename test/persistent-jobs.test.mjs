@@ -18,7 +18,8 @@ function fixture(t, profiles, extra = {}) {
   const manager = createManagedJobs({ projectRoot, persistentMode: true,
     parent: { ticketId: 'ticket', assignmentId: 'assignment', runId: 'turn-1', workspace, scope: { instruction: 'Only example.txt', paths: ['example.txt'] } }, profiles,
     journal: { list: () => [...records.values()].map(record => structuredClone(record)), save: record => records.set(record.id, structuredClone(record)) },
-    wakeParent: event => wakes.push(event), slotChanged: event => slots.push(event), limits: { maxDurationMs: 20_000 }, ...extra });
+    wakeParent: event => wakes.push(event), slotChanged: event => slots.push(event), limits: { backgroundTimeoutMs: 20_000, maxPreviewTtlMs: 20_000 }, ...extra });
+  manager.forTurn({ runId: 'turn-1' }).bindExecution({ deadlineAt: new Date(Date.now() + 60_000).toISOString() });
   t.after(async () => { await manager.close(); rmSync(projectRoot, { recursive: true, force: true }); });
   return { projectRoot, workspace, records, wakes, slots, manager };
 }
@@ -29,6 +30,7 @@ test('assignment jobs survive a turn boundary and complete once with their origi
   const handle = f.manager.launch({ profileId: 'check' }, { requestId: 'first-call' });
   assert.deepEqual(await f.manager.endTurn(), { pending: 1, previews: 0, holdsSlot: true });
   f.manager.beginTurn({ runId: 'turn-2' });
+  f.manager.forTurn({ runId: 'turn-2' }).bindExecution({ deadlineAt: new Date(Date.now() + 60_000).toISOString() });
   assert.equal(f.manager.get(handle.id).parent.runId, 'turn-1');
   assert.equal(f.manager.launch({ profileId: 'check' }, { requestId: 'first-call' }).id, handle.id);
   assert.equal((await f.manager.wait(handle.id)).status, 'completed');

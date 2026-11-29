@@ -16,9 +16,9 @@ function fixture(t,profiles,extra={}){
   const root=mkdtempSync(join(tmpdir(),'js-child-preview-'));writeFileSync(join(root,'value.txt'),'initial');
   const workspace=prepareWorkspace({projectRoot:root,ticketId:'parent',config:{mode:'copy'},persist(){}}),records=new Map(),wakes=[];
   const options={projectRoot:root,persistentMode:true,parent:{ticketId:'ticket',assignmentId:'assignment',runId:'parent-1',workspace,scope:{instruction:'Only modify value.txt',paths:['value.txt']}},
-    profiles,limits:{maxDurationMs:5000},journal:{list:()=>[...records.values()].map(v=>structuredClone(v)),save:r=>records.set(r.id,structuredClone(r))},wakeParent:e=>wakes.push(e),
+    profiles,limits:{backgroundTimeoutMs:5000,maxPreviewTtlMs:5000},journal:{list:()=>[...records.values()].map(v=>structuredClone(v)),save:r=>records.set(r.id,structuredClone(r))},wakeParent:e=>wakes.push(e),
     prepareChildWorkspace:({jobId})=>prepareWorkspace({projectRoot:root,ticketId:`child-${jobId}`,config:{mode:'copy'},persist(){}}),...extra};
-  const manager=createManagedJobs(options);t.after(async()=>{await manager.close();rmSync(root,{recursive:true,force:true});});return{root,workspace,records,wakes,manager,options};
+  const manager=createManagedJobs(options);manager.forTurn({runId:'parent-1'}).bindExecution({deadlineAt:new Date(Date.now()+60_000).toISOString()});t.after(async()=>{await manager.close();rmSync(root,{recursive:true,force:true});});return{root,workspace,records,wakes,manager,options};
 }
 
 test('managed preview renewal changes the real command lifetime beyond its launch deadline, and close/expiry reap the owner',{timeout:8000},async t=>{

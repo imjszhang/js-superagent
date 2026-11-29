@@ -42,7 +42,7 @@ function fixture(t, { initialized = true, execution = { driver: 'codex-app-serve
 }
 const check = (report, id) => report.checks.find(item => item.id === id);
 
-for(const schema of [15,16])test(`setup accepts supported schema ${schema} without mutating it`, async t => {
+for(const schema of [15,16,17])test(`setup accepts supported schema ${schema} without mutating it`, async t => {
   const f = fixture(t, { schema }), before = snapshot(f.base);
   const report = await checkProjectSetup({ projectRoot: f.root }, f.deps);
   assert.equal(check(report, 'database').status, 'passed');
@@ -164,7 +164,7 @@ test('missing execution and unsupported database schema are reported without ini
   assert.deepEqual(snapshot(f.base), before);
 });
 
-test('setup blocks unknown schema 17 without downgrading it',async t=>{
- const f=fixture(t,{schema:17}),before=snapshot(f.base);const report=await checkProjectSetup({projectRoot:f.root},f.deps);
+test('setup blocks unknown schema 18 without downgrading it',async t=>{
+ const f=fixture(t,{schema:18}),before=snapshot(f.base);const report=await checkProjectSetup({projectRoot:f.root},f.deps);
  assert.equal(check(report,'database').status,'blocked');assert.deepEqual(snapshot(f.base),before);
 });

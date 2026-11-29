@@ -238,7 +238,7 @@ test('missing or changed identity is not recovered by an observer', t => {
     if (change === 'missing') fs.unlinkSync(f.path);
     if (change === 'instance') fs.writeFileSync(join(f.directory, 'instance.json'), JSON.stringify({ ...f.identity, stateId: 'other' }));
     if (change === 'database') f.store.setMeta('instance:identity', { instanceId: f.identity.instanceId, stateId: 'other' });
-    if (change === 'schema') f.store.db.exec('PRAGMA user_version = 17');
+    if (change === 'schema') f.store.db.exec('PRAGMA user_version = 18');
     assert.throws(() => observer.assertCurrent(), { code: 'WATCH_REOPEN_REQUIRED' });
     if (change === 'missing') assert.equal(fs.existsSync(f.path), false);
   }
@@ -275,5 +275,20 @@ test('schema 16 explicit-routing state remains readable and host-reference recon
  assert.equal(observer.readTicket('one').status,'queued');assert.equal(observer.findTicketsByHostReferences([reference])[0].matches[0].id,'one');
  assert.equal(observer.previewHostFacts(fact).status,'would-store');assert.equal(f.store.db.prepare('PRAGMA data_version').get().data_version,before);
  const reopened=f.observer();assert.equal(reopened.readTicket('one').status,'queued');
- f.store.db.exec('PRAGMA user_version=17');assert.throws(()=>reopened.readTicket('one'),{code:'WATCH_REOPEN_REQUIRED'});assert.throws(()=>f.observer(),/newer|schema|version/);
+ f.store.db.exec('PRAGMA user_version=18');assert.throws(()=>reopened.readTicket('one'),{code:'WATCH_REOPEN_REQUIRED'});assert.throws(()=>f.observer(),/newer|schema|version/);
+});
+
+
+test('job settings observation stays detached and read-only across the phased schema', t => {
+ const f=fixture(t);
+ const settings={revision:4,settings:{paths:['example.txt'],profiles:{},limits:{maxPreviewTtlMs:60000}},at:'2026-01-01T00:00:00.000Z'};
+ f.store.setMeta('jobs:settings',settings);
+ f.store.db.exec('PRAGMA user_version=17');
+ const observer=f.observer();
+ const before=f.store.db.prepare('SELECT data FROM kv WHERE key=?').get('jobs:settings').data;
+ const snapshot=observer.readJobsSettings();snapshot.settings.paths.push('untrusted');
+ assert.deepEqual(observer.readJobsSettings(),settings);
+ assert.equal(f.store.db.prepare('SELECT data FROM kv WHERE key=?').get('jobs:settings').data,before);
+ assert.equal(f.store.db.prepare('PRAGMA user_version').get().user_version,17);
+ observer.close();assert.throws(()=>observer.readJobsSettings(),{code:'OBSERVER_CLOSED'});
 });

@@ -8,7 +8,7 @@ import { validateWorkspace, inspectWorkspace } from '../workspaces.mjs';
 import { driverCapabilities, normalizeDriverReport } from './reports.mjs';
 import { normalizePreviewProfile, previewTtl, verifyOwnedPreview } from './preview.mjs';
 import { commandExecutionBinding } from './job-recovery.mjs';
-import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING } from './execution-budget.mjs';
+import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_SCOPE } from './execution-budget.mjs';
 
 const ACTIVE = new Set(['pending', 'running']);
 const ID = /^[A-Za-z\d._:-]{1,160}$/;
@@ -42,9 +42,10 @@ export function normalizeManagedJobsSettings(value, { harnessRegistry = createHa
   if (!value.profiles || typeof value.profiles !== 'object' || Array.isArray(value.profiles) || !Object.keys(value.profiles).length || Object.keys(value.profiles).length > 100) throw new Error('Managed job settings require trusted profiles');
   const profiles = Object.fromEntries(Object.entries(value.profiles).map(([id, profile]) => [id, normalizeProfile(id, profile)]));
   const input = value.limits ?? {};
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['maxJobs', 'maxActive', 'maxDepth', 'maxDurationMs'].includes(key))) throw new Error('Invalid managed job limits');
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['maxJobs', 'maxActive', 'maxDepth', 'backgroundTimeoutMs', 'maxPreviewTtlMs'].includes(key))) throw new Error('Invalid managed job limits');
   const limits = { maxJobs: integer(input.maxJobs ?? 8, 'maxJobs', 1, 100), maxActive: integer(input.maxActive ?? 2, 'maxActive', 1, 16),
-    maxDepth: integer(input.maxDepth ?? 2, 'maxDepth', 0, 8), maxDurationMs: integer(input.maxDurationMs ?? 30 * 60 * 1000, 'maxDurationMs', 10, 60 * 60 * 1000) };
+    maxDepth: integer(input.maxDepth ?? 2, 'maxDepth', 0, 8), backgroundTimeoutMs: integer(input.backgroundTimeoutMs ?? 30 * 60 * 1000, 'backgroundTimeoutMs', 10, 60 * 60 * 1000),
+    maxPreviewTtlMs: integer(input.maxPreviewTtlMs ?? 30 * 60 * 1000, 'maxPreviewTtlMs', 10, 60 * 60 * 1000) };
   const rawChildExecution = value.childExecution ?? { driver: DEFAULT_DRIVER };
   if (rawChildExecution?.enableAgentTools === true) throw new Error('Child execution cannot receive root Worker business tools');
   const childExecution = harnessRegistry.validateExecution(rawChildExecution, { role: 'child' });
@@ -73,14 +74,19 @@ export function createManagedJobs(options, shared) {
   const scope = { instruction: text(parent.scope?.instruction, 'parent scope'), paths: paths(parent.scope?.paths) };
   const depth = integer(parent.depth ?? 0, 'parent depth', 0, 8);
   const settings = options.limits ?? {};
+  if (Object.keys(settings).some(key => !['maxJobs', 'maxActive', 'maxDepth', 'backgroundTimeoutMs', 'maxPreviewTtlMs'].includes(key))) throw new Error('Invalid managed job limits');
   const limits = { maxJobs: integer(settings.maxJobs ?? 8, 'maxJobs', 1, 100), maxActive: integer(settings.maxActive ?? 2, 'maxActive', 1, 16),
-    maxDepth: integer(settings.maxDepth ?? 2, 'maxDepth', 0, 8), maxDurationMs: integer(settings.maxDurationMs ?? 30 * 60 * 1000, 'maxDurationMs', 10, 60 * 60 * 1000) };
+    maxDepth: integer(settings.maxDepth ?? 2, 'maxDepth', 0, 8), backgroundTimeoutMs: integer(settings.backgroundTimeoutMs ?? 30 * 60 * 1000, 'backgroundTimeoutMs', 10, 60 * 60 * 1000),
+    maxPreviewTtlMs: integer(settings.maxPreviewTtlMs ?? 30 * 60 * 1000, 'maxPreviewTtlMs', 10, 60 * 60 * 1000) };
   const profiles = shared?.profiles ?? Object.fromEntries(Object.entries(options.profiles ?? {}).map(([id, profile]) => [id, normalizeProfile(id, profile)]));
   const rootRunId = shared?.rootRunId ?? parent.runId;
-  const ledger = shared ?? { rootRunId, profiles, limits, active: new Map(), children: new Map(), deadline: Date.now() + limits.maxDurationMs };
-  const deadline = Math.min(ledger.deadline, parent.deadlineAt ? Date.parse(parent.deadlineAt) : Infinity);
-  if (!Number.isFinite(deadline)) throw new Error('Invalid parent deadline');
-  const local = new Set(); let closed = false, waitGroup;
+  const ledger = shared ?? { rootRunId, profiles, limits, active: new Map(), children: new Map() };
+  // A child agent's absolute lifetime remains a hard ancestor cap. A root manager
+  // has no independent clock: its driver receives the admitted turn's scope.
+  const ancestorDeadline = parent.deadlineAt ? Date.parse(parent.deadlineAt) : Infinity;
+  if (Number.isNaN(ancestorDeadline)) throw new Error('Invalid parent deadline');
+  const local = new Set(), diagnosticFailures = []; let closed = false, waitGroup, backgroundTimer, backgroundEpoch = 0;
+  let turn = { runId: parent.runId, phase: 'unbound', scope: null };
   const belongs = item => item.parent.ticketId === parent.ticketId && item.parent.assignmentId === parent.assignmentId && (persistentMode ? (item.parent.jobId ?? null) === (parent.jobId ?? null) : item.parent.runId === parent.runId);
   function all() { const result = synchronous(journal.list); if (!Array.isArray(result)) throw new Error('Job journal list must return an array'); return result; }
   function get(id) {
@@ -92,6 +98,125 @@ export function createManagedJobs(options, shared) {
     const current = all().find(item => item.id === record.id);
     if (current && current.token !== record.token) throw new Error('Stale managed job callback rejected');
     synchronous(journal.save, structuredClone(record));
+  }
+  function event(context, phase, code) {
+    const value = { runId: context.runId, phase, at: now(),
+      ...(context.execution?.deadlineAt ? { deadlineAt: context.execution.deadlineAt } : {}), ...(code ? { code } : {}) };
+    if (!options.onExecutionEvent) return;
+    try { synchronous(options.onExecutionEvent, value); }
+    catch (error) {
+      // Observation is not process ownership. Keep the failure inspectable, but
+      // never let a rejected journal write interrupt an abort listener or cleanup.
+      diagnosticFailures.push({ ...value, error: String(error?.message ?? error).slice(0, 2000) });
+      if (diagnosticFailures.length > 32) diagnosticFailures.shift();
+    }
+  }
+  function rejected(context, code, message) {
+    event(context, 'rejected', code);
+    return Object.assign(new Error(message), { code, retryable: false });
+  }
+  function assertTurn(context = turn) {
+    synchronous(assertActive);
+    if (closed || signal?.aborted || context !== turn) throw rejected(context, 'JOB_EXECUTION_INACTIVE', 'Managed job execution is stopped or superseded');
+    if (context.phase === 'failed' && context.execution?.signal?.aborted) {
+      const reason = context.execution.signal.reason;
+      event(context, 'rejected', reason?.code ?? 'JOB_EXECUTION_CANCELLED');
+      if (reason?.code === 'EXECUTION_BUDGET_EXHAUSTED') throw reason;
+      throw rejected(context, 'JOB_EXECUTION_CANCELLED', 'Managed job execution was cancelled');
+    }
+    if (context.phase !== 'active') throw rejected(context, 'JOB_EXECUTION_INACTIVE', 'Managed job execution is not active');
+    try {
+      context.execution.signal?.throwIfAborted();
+      context.execution.check?.('managed-job-start');
+      if (Date.now() >= Date.parse(context.execution.deadlineAt) || Date.now() >= ancestorDeadline) throw new ExecutionBudgetExhausted('managed-job-start');
+    } catch (error) {
+      event(context, 'rejected', error.code ?? 'JOB_EXECUTION_CANCELLED'); throw error;
+    }
+  }
+  function stopOrdinary(reason) {
+    const work = [];
+    for (const id of local) {
+      const state = ledger.active.get(id);
+      if (!state || state.record.previewLease?.status === 'active') continue;
+      state.reason ??= reason; state.controller.abort(reason === 'timed-out' ? new ExecutionBudgetExhausted('parent-execution') : undefined);
+      work.push(state.done);
+    }
+    return Promise.allSettled(work);
+  }
+  function detach(context) {
+    context.execution?.signal?.removeEventListener('abort', context.abort);
+  }
+  function stopBackground() { clearTimeout(backgroundTimer); backgroundTimer = undefined; backgroundEpoch++; }
+  function startBackground() {
+    // Repeated endTurn/sweeps must not grant a fresh period.
+    if (backgroundTimer) return;
+    const active = [...local].map(id => ledger.active.get(id)).filter(state => state && state.record.previewLease?.status !== 'active');
+    if (!active.length) return;
+    const at = now(), deadlineAt = new Date(Date.now() + ledger.limits.backgroundTimeoutMs).toISOString(), epoch = ++backgroundEpoch;
+    for (const state of active) {
+      state.record.timing = { ...state.record.timing, backgroundStartedAt: at, backgroundDeadlineAt: deadlineAt }; save(state.record);
+    }
+    backgroundTimer = setTimeout(() => {
+      if (epoch !== backgroundEpoch || closed) return;
+      backgroundTimer = undefined;
+      void stopOrdinary('timed-out');
+    }, Math.max(1, Date.parse(deadlineAt) - Date.now()));
+    backgroundTimer.unref?.();
+  }
+  function scoped(context) {
+    if (context.scope) return context.scope;
+    const facade = {
+      persistent: persistentMode,
+      bindExecution(execution) {
+        if (context !== turn || closed || signal?.aborted || ['closed', 'failed'].includes(context.phase)) throw rejected(context, 'JOB_EXECUTION_INACTIVE', 'Managed job execution is stopped or superseded');
+        if (!execution || !Number.isFinite(Date.parse(execution.deadlineAt))) throw new Error('Managed tools require a finite admitted execution deadline');
+        const previousDeadline = context.execution?.deadlineAt ?? context.inheritedDeadlineAt;
+        if (previousDeadline && Date.parse(execution.deadlineAt) > Date.parse(previousDeadline)) throw new Error('Managed execution deadline cannot be extended');
+        detach(context); context.execution = execution; context.phase = 'active';
+        context.abort = () => {
+          if (context !== turn || context.phase !== 'active') return;
+          context.phase = 'failed'; detach(context);
+          event(context, 'aborted', execution.signal?.reason?.code);
+          void stopOrdinary(execution.signal?.reason?.code === 'EXECUTION_BUDGET_EXHAUSTED' ? 'timed-out' : 'cancelled');
+        };
+        execution.signal?.addEventListener('abort', context.abort, { once: true });
+        if (execution.signal?.aborted) context.abort();
+        assertTurn(context); stopBackground(); event(context, 'bound'); return facade;
+      },
+      completeExecution({ outcome = 'completed' } = {}) {
+        if (context !== turn || context.phase === 'closed') return;
+        detach(context);
+        if (outcome !== 'completed') { context.phase = 'failed'; void stopOrdinary(outcome === 'timed-out' ? 'timed-out' : 'cancelled'); }
+        else if (context.phase !== 'failed') context.phase = 'completed';
+        event(context, context.phase);
+      },
+      resumeExecution() {
+        if (context !== turn || context.phase !== 'completed') throw rejected(context, 'JOB_EXECUTION_INACTIVE', 'Managed execution cannot continue');
+        return facade.bindExecution(context.execution);
+      },
+      closeExecution({ outcome } = {}) {
+        if (context !== turn || context.phase === 'closed') return;
+        if (outcome && outcome !== 'completed' || context.phase === 'active' || context.phase === 'failed') void stopOrdinary(outcome === 'timed-out' ? 'timed-out' : 'cancelled');
+        detach(context); context.phase = 'closed'; event(context, 'closed');
+      },
+      async close() {
+        if (context !== turn) throw rejected(context, 'JOB_EXECUTION_INACTIVE', 'Managed job execution is superseded');
+        facade.closeExecution({ outcome: 'cancelled' });
+        // Driver cleanup ends this attempt, not the host-owned manager. A proven
+        // before-start retry may obtain a new generation with the same deadline.
+        await stopOrdinary('cancelled');
+      },
+    };
+    for (const name of ['get', 'list']) {
+      facade[name] = (...args) => {
+        if (context !== turn) throw rejected(context, 'JOB_EXECUTION_INACTIVE', 'Managed job execution is superseded');
+        return manager[name](...args);
+      };
+    }
+    for (const name of ['launch','message','resume','wait','cancel','handoff','preview','renewPreview','closePreview']) {
+      facade[name] = (...args) => { assertTurn(context); if (name !== 'wait') context.used = true; return manager[name](...args); };
+    }
+    context.scope = facade; return facade;
   }
   function wake(record) {
     if (!record.completion || record.completion.deliveredAt || record.completion.suppressed === 'human-preview') return;
@@ -165,6 +290,7 @@ export function createManagedJobs(options, shared) {
       record.turn = turn.number; record.turns.push(turn); record.status = 'running'; delete record.endedAt; delete record.completion;
       message.status = 'accepted'; message.runId = runId; message.acceptedAt = now(); save(record);
       const children = createManagedJobs({ ...options, persistentMode: false, parent: { ticketId: parent.ticketId, assignmentId: parent.assignmentId, runId, jobId: record.id, workspace: owned, scope: record.scope, depth: record.depth, deadlineAt: record.deadlineAt }, signal: controller.signal }, ledger);
+      const childTools = children.forTurn({ runId }).bindExecution({ deadlineAt: record.deadlineAt, signal: controller.signal, check: phase => state.executionBudget.check(phase) });
       state.children = children;
       const callback = fn => {
         if (controller.signal.aborted || !ACTIVE.has(record.status) || record.turns.at(-1)?.runId !== runId) throw new Error('Stopped child callback rejected');
@@ -173,7 +299,8 @@ export function createManagedJobs(options, shared) {
       let output;
       try {
         output = await driver.run({ projectRoot: owned.path, sourceProjectRoot: projectRoot, workspace: owned, runId, assignmentId: parent.assignmentId,
-          session: previousSession, signal: controller.signal, deadlineAt: record.deadlineAt, redactedEnvironmentKeys,
+          session: previousSession, signal: controller.signal, deadlineAt: record.deadlineAt, nativeBackgroundDeadlineAt: record.deadlineAt, redactedEnvironmentKeys,
+          [EXECUTION_SCOPE]: execution => children.forTurn({ runId, attemptToken: execution.attemptToken }).bindExecution(execution),
           [EXECUTION_COMPLETED]: at => callback(() => { state.executionBudget.complete(at); clearTimeout(state.timer); }),
           [EXECUTION_CONTINUING]: () => callback(() => continueChild(state)),
           ticket: { id: record.id, text: state.childText, scope: `${scope.instruction}\nAllowed change paths: ${record.scope.paths.join(', ')}\nTrusted child instruction: ${profile.instruction}`,
@@ -185,7 +312,7 @@ export function createManagedJobs(options, shared) {
             record.session = { driver: session.driver, id: session.id }; turn.session = record.session;
           }),
           registerProcess: pid => callback(() => { if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) throw new Error('Invalid child process owner'); registerChildOwner(record.guardians,pid); }),
-          progress: progress => callback(() => { record.progress = normalizeDriverReport(progress, { version: 2 }); }), jobs: children,
+          progress: progress => callback(() => { record.progress = normalizeDriverReport(progress, { version: 2 }); }), jobs: childTools,
           jobProfiles: Object.values(profiles).map(item => ({ id: item.id, kind: item.kind, description: (item.kind === 'agent' ? item.instruction : `Trusted command profile ${item.id}, version ${item.version}. Start it with only {"profileId":"${item.id}"}; text and paths are rejected.`).slice(0, 2000) })) });
       } finally { await children.close(); }
       if (record.guardians.some(owner => !dead(owner))) throw new Error('Child process ownership has not settled; inspect before continuing');
@@ -213,25 +340,42 @@ export function createManagedJobs(options, shared) {
   }
   const manager = {
     persistent: persistentMode,
+    get diagnosticError() { return structuredClone(diagnosticFailures.at(-1) ?? null); },
+    diagnostics: () => diagnosticFailures.map(value => structuredClone(value)),
     list: () => all().filter(belongs).map(item => structuredClone(item)), get,
+    forTurn({ runId, attemptToken } = {}) {
+      if (runId !== turn.runId || closed || signal?.aborted) throw rejected({ runId }, 'JOB_EXECUTION_INACTIVE', 'Managed job execution is stopped or superseded');
+      if (attemptToken !== undefined && !ID.test(attemptToken)) throw new Error('Invalid managed execution attempt identity');
+      if (attemptToken && turn.attemptToken && attemptToken !== turn.attemptToken) {
+        if (turn.phase !== 'closed' || turn.used) throw rejected(turn, 'JOB_EXECUTION_INACTIVE', 'Managed execution retry requires a stopped attempt without tool side effects');
+        const inheritedDeadlineAt = turn.execution?.deadlineAt ?? turn.inheritedDeadlineAt;
+        turn = { runId, phase: 'unbound', scope: null, attemptToken, inheritedDeadlineAt };
+      } else if (attemptToken) turn.attemptToken = attemptToken;
+      return scoped(turn);
+    },
     beginTurn({ runId, slotChanged: nextSlotChanged } = {}) {
       if (!persistentMode || closed || signal?.aborted) throw new Error('Persistent parent assignment is unavailable');
       if (!ID.test(runId ?? '')) throw new Error('Invalid parent turn identity');
       if (nextSlotChanged !== undefined && typeof nextSlotChanged !== 'function') throw new Error('Invalid slot callback');
+      detach(turn);
+      turn = { runId, phase: 'unbound', scope: null };
       parent.runId = runId; if (nextSlotChanged) currentSlotChanged = nextSlotChanged;
       return manager;
     },
-    async endTurn({ handoff = false } = {}) {
+    async endTurn({ handoff = false, outcome = 'completed' } = {}) {
       if (!persistentMode) { await manager.close(); return { pending: 0, previews: 0, holdsSlot: false }; }
       if (typeof handoff !== 'boolean') throw new Error('Invalid turn handoff');
+      if (!['completed', 'failed', 'cancelled', 'timed-out'].includes(outcome)) throw new Error('Invalid turn outcome');
+      detach(turn); turn.phase = 'closed';
+      if (outcome !== 'completed') await stopOrdinary(outcome === 'timed-out' ? 'timed-out' : 'cancelled');
       if (handoff) await Promise.all(manager.list().filter(record => ACTIVE.has(record.status) && record.previewLease?.status !== 'active').map(record => manager.cancel(record.id, 'handed-off')));
+      if (outcome === 'completed' && !handoff) startBackground();
       const active = manager.list().filter(record => ACTIVE.has(record.status));
       const previews = active.filter(record => record.previewLease?.status === 'active').length;
       return { pending: active.length - previews, previews, holdsSlot: active.length > previews };
     },
     launch(request = {}, { requestId } = {}) {
-      synchronous(assertActive);
-      if (closed || signal?.aborted || Date.now() >= deadline) throw new Error('Parent assignment is stopped or its job budget expired');
+      assertTurn();
       if (!request || typeof request !== 'object' || Object.keys(request).some(key => !['profileId', 'text', 'paths'].includes(key))) throw new Error('Jobs accept a trusted profile ID, text and narrowed paths only');
       if (requestId !== undefined && !ID.test(requestId)) throw new Error('Invalid managed job request ID');
       if (requestId) {
@@ -244,27 +388,30 @@ export function createManagedJobs(options, shared) {
       const profile = profiles[request.profileId];
       if (!profile) throw new Error('Unknown trusted job profile');
       const records = all().filter(record => record.rootRunId === rootRunId);
-      if (records.length >= ledger.limits.maxJobs) throw new Error('Managed job count budget exhausted');
-      if (records.filter(record => ACTIVE.has(record.status)).length >= ledger.limits.maxActive) throw new Error('Managed job active capacity exhausted');
+      if (records.length >= ledger.limits.maxJobs) throw rejected(turn, 'JOB_COUNT_LIMIT', 'Managed job count budget exhausted');
+      if (records.filter(record => ACTIVE.has(record.status)).length >= ledger.limits.maxActive) throw Object.assign(rejected(turn, 'JOB_ACTIVE_CAPACITY', 'Managed job active capacity exhausted'), { retryable: true });
       const childPaths = request.paths === undefined ? scope.paths : paths(request.paths);
       let childText;
       if (childPaths.some(path => !inPaths(path, scope.paths))) throw new Error('Child scope exceeds the parent path scope');
       if (profile.kind === 'agent') {
-        if (depth >= ledger.limits.maxDepth) throw new Error('Nested child agent depth budget exhausted');
+        if (depth >= ledger.limits.maxDepth) throw rejected(turn, 'JOB_DEPTH_LIMIT', 'Nested child agent depth budget exhausted');
         if (!prepareChildWorkspace || !createChildDriver) throw new Error('Child agent workspace and driver capabilities are not configured');
         if (childPaths.some(path => !inPaths(path, profile.paths))) throw new Error('Child scope exceeds the trusted profile path scope');
         // Omitted text means execute the already-authorized profile instruction. Keep the
         // original request unchanged so a repeated tool call retains its exact identity.
         childText = text(Object.hasOwn(request, 'text') ? request.text : profile.instruction, 'child task');
       } else if (request.text !== undefined || request.paths !== undefined) throw new Error('Invalid command job arguments: send only profileId for a command profile; extra fields are rejected');
-      const id = randomUUID(), controller = new AbortController();
+      const id = randomUUID(), controller = new AbortController(), startedAt = now();
+      turn.used = true;
+      const ownDeadlineAt = new Date(Math.min(ancestorDeadline, Date.now() + profile.timeoutMs)).toISOString();
       // A persistent manager may begin another turn while child preparation awaits.
       const launchParent = structuredClone(parent);
       const record = { version: 1, id, token: randomUUID(), rootRunId, parent: { ticketId: parent.ticketId, assignmentId: parent.assignmentId, runId: parent.runId, ...(parent.jobId ? { jobId: parent.jobId } : {}) },
         ...(requestId ? { requestId, requestDigest: hash(request) } : {}),
         kind: profile.kind, profileId: profile.id, profileVersion: profile.version, profileDigest: hash(profile), depth: depth + (profile.kind === 'agent' ? 1 : 0),
         scope: { instruction: scope.instruction, paths: childPaths }, status: 'pending', createdAt: now(),
-        deadlineAt: new Date(Math.min(deadline, Date.now() + profile.timeoutMs)).toISOString(), owner: runtimeOwner(), guardians: [] };
+        deadlineAt: ownDeadlineAt, timing: { executionStartedAt: startedAt, ownDeadlineAt,
+          parentExecutionDeadlineAt: turn.execution.deadlineAt }, owner: runtimeOwner(), guardians: [] };
       save(record); local.add(id);
       let settleCommandRegistration;
       const commandRegistration = profile.kind === 'command' ? new Promise(resolve => { settleCommandRegistration = resolve; }) : null;
@@ -278,6 +425,9 @@ export function createManagedJobs(options, shared) {
       }
       armDeadline(state);
       state.done = Promise.resolve().then(async () => {
+        if (Date.now() >= Date.parse(record.deadlineAt) || turn.phase === 'active' && record.parent.runId === turn.runId && Date.now() >= Date.parse(turn.execution.deadlineAt)) {
+          state.reason = 'timed-out'; controller.abort(new ExecutionBudgetExhausted('managed-job-start'));
+        }
         if (controller.signal.aborted) return complete(record, state.reason ?? 'cancelled');
         record.status = 'running'; record.startedAt = now(); save(record);
         try {
@@ -318,7 +468,7 @@ export function createManagedJobs(options, shared) {
       if (state.controller.signal.aborted || !['pending','running','completed','handed-off'].includes(saved.status) || saved.recoveryInspection ||
           record.messages.some(item => item.status === 'inspection') || Date.now() >= Date.parse(record.deadlineAt)) throw new Error('Child execution requires inspection or its total time budget expired');
       if (record.turns.length + state.pending.length >= state.profile.maxTurns) throw new Error('Child turn budget exhausted');
-      if (!ledger.active.has(id) && all().filter(item => ACTIVE.has(item.status)).length >= ledger.limits.maxActive) throw new Error('Managed job active capacity exhausted');
+      if (!ledger.active.has(id) && all().filter(item => ACTIVE.has(item.status)).length >= ledger.limits.maxActive) throw Object.assign(rejected(turn, 'JOB_ACTIVE_CAPACITY', 'Managed job active capacity exhausted'), { retryable: true });
       if (!ACTIVE.has(saved.status) && (!record.session || !driverCapabilities(state.driver).sessionResume || record.guardians.some(owner => !dead(owner)))) throw new Error('Child session cannot safely resume');
       const message = { id: requestId, text: messageText, status: 'queued', createdAt: now(), parentRunId: parent.runId };
       record.messages.push(message); state.pending.push(message); save(record);
@@ -330,6 +480,7 @@ export function createManagedJobs(options, shared) {
           .finally(() => { clearTimeout(state.timer); ledger.active.delete(id); });
         state.done.catch(() => {});
       }
+      if (persistentMode && ['closed', 'completed'].includes(turn.phase)) startBackground();
       return { id, messageId: message.id, status: 'queued', done: state.done };
     },
     resume(id, request, options) {
@@ -342,16 +493,17 @@ export function createManagedJobs(options, shared) {
       if (!ACTIVE.has(record.status)) return record;
       if (!state) throw new Error('Job belongs to an interrupted manager; recover before waiting');
       options.assertWait?.({record:structuredClone(record),releaseSlot});
+      const waitingTurn = turn, waitingParent = structuredClone(parent), waitingSlotChanged = currentSlotChanged;
       let group;
       if (releaseSlot) {
         // Every concurrently waiting tool response remains blocked until capacity is reacquired.
         // Otherwise an earlier completed wait could resume the model while another wait still yielded its slot.
-        while (waitGroup?.closing) await waitGroup.resumed;
-        if (!waitGroup) {
+        while (waitGroup?.context === waitingTurn && waitGroup.closing) await waitGroup.resumed;
+        if (!waitGroup || waitGroup.context !== waitingTurn) {
           let resume, reject;
           const resumed = new Promise((resolve, fail) => { resume = resolve; reject = fail; }); resumed.catch(() => {});
-          waitGroup = { count: 0, closing: false, resumed, resume, reject,
-            released: Promise.resolve().then(() => currentSlotChanged({ parent: structuredClone(parent), held: false, reason: 'waiting-for-managed-job', jobId: id })) };
+          waitGroup = { context: waitingTurn, count: 0, closing: false, resumed, resume, reject,
+            released: Promise.resolve().then(() => waitingSlotChanged({ parent: waitingParent, held: false, reason: 'waiting-for-managed-job', jobId: id })) };
         }
         group = waitGroup; group.count++;
       }
@@ -362,7 +514,8 @@ export function createManagedJobs(options, shared) {
             group.closing = true;
             try {
               await group.released;
-              if (!closed && !signal?.aborted) await currentSlotChanged({ parent: structuredClone(parent), held: true, reason: 'managed-job-settled', jobId: id });
+              if (waitingTurn !== turn) throw rejected(waitingTurn, 'JOB_EXECUTION_INACTIVE', 'Managed job wait belongs to a superseded execution');
+              if (!closed && !signal?.aborted && waitingTurn.phase === 'active') await waitingSlotChanged({ parent: waitingParent, held: true, reason: 'managed-job-settled', jobId: id });
               group.resume();
             } catch (error) { group.reject(error); }
             finally { if (waitGroup === group) waitGroup = undefined; }
@@ -380,29 +533,33 @@ export function createManagedJobs(options, shared) {
         return record;
       }
       if (!state) throw new Error('Cannot cancel an unverified old owner; recover or inspect it first');
-      state.reason = reason; state.controller.abort(); await state.children?.close();
+      state.reason ??= reason; state.controller.abort(); await state.children?.close();
       return state.done;
     },
     async handoff(id, reason) {
+      const handingTurn = turn, handingParent = structuredClone(parent), handingSlotChanged = currentSlotChanged;
       const record = get(id); record.handoff = { reason: text(reason, 'handoff reason'), at: now() }; save(record);
       const state = ledger.active.get(id); if (state) state.record.handoff = record.handoff;
       if (persistentMode && record.previewLease?.status === 'active') {
-        await currentSlotChanged({ parent: structuredClone(parent), held: false, reason: 'human-preview', jobId: id });
+        await handingSlotChanged({ parent: handingParent, held: false, reason: 'human-preview', jobId: id });
         return get(id);
       }
       const result = await manager.cancel(id, 'handed-off');
-      await currentSlotChanged({ parent: structuredClone(parent), held: false, reason: 'human-handoff', jobId: id }); return result;
+      if (handingTurn !== turn) throw rejected(handingTurn, 'JOB_EXECUTION_INACTIVE', 'Managed handoff belongs to a superseded execution');
+      await handingSlotChanged({ parent: handingParent, held: false, reason: 'human-handoff', jobId: id }); return result;
     },
     async preview(id, { ttlMs } = {}) {
       synchronous(assertActive);
+      const previewTurn = turn.phase === 'active' ? turn : null;
       if (!persistentMode || closed || signal?.aborted) throw new Error('Preview requires an active persistent assignment');
       const record = get(id), state = ledger.active.get(id), profile = profiles[record.profileId];
       if (!state || record.kind !== 'command' || !profile?.preview || !ACTIVE.has(record.status)) throw new Error('Preview requires a running command with a trusted preview profile');
-      const ttl = previewTtl(ttlMs ?? Math.min(profile.preview.ttlMs, ledger.limits.maxDurationMs));
-      if (ttl > ledger.limits.maxDurationMs) throw new Error('Preview TTL exceeds the configured duration limit');
+      const ttl = previewTtl(ttlMs ?? Math.min(profile.preview.ttlMs, ledger.limits.maxPreviewTtlMs));
+      if (ttl > ledger.limits.maxPreviewTtlMs) throw new Error('Preview TTL exceeds the configured duration limit');
       await awaitCommandRegistration(state);
       const current = () => {
         synchronous(assertActive);
+        if (previewTurn) assertTurn(previewTurn);
         const value = get(id);
         if (closed || signal?.aborted || state.controller.signal.aborted || ledger.active.get(id) !== state ||
             value.token !== state.record.token || !ACTIVE.has(value.status)) throw new Error('Preview command ended during verification');
@@ -450,7 +607,7 @@ export function createManagedJobs(options, shared) {
       return { interrupted, unverifiedOwners: pending };
     },
     async close() {
-      closed = true;
+      closed = true; detach(turn); stopBackground(); turn.phase = 'closed';
       signal?.removeEventListener('abort', abortParent);
       const results = await Promise.allSettled([...local].map(id => ledger.active.has(id) ? manager.cancel(id) : undefined));
       const failures = results.filter(result => result.status === 'rejected');

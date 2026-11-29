@@ -68,7 +68,7 @@ test('accepted transfer settlement is sent only to its new committed owner', asy
 
 // A bounded fake SDK exercises the real driver and bridge without DSH, a model,
 // or a background service. Job notification deliberately precedes HTTP evidence.
-function sdkFixture(t, resume, nativeVersion, resumeDelayMs = 0) {
+function sdkFixture(t, resume, nativeVersion, resumeDelayMs = 0, rebindMode = 'ok') {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'js-dsh-refusal-'))), executable = join(root, 'sdk.mjs');
   writeFileSync(executable, `#!/usr/bin/env node
 import {createInterface} from 'node:readline';
@@ -81,7 +81,7 @@ const event=(type,data)=>send({jsonrpc:'2.0',method:'session.event',params:{sess
 const post=async(path,body)=>{const response=await fetch(new URL(path,connection.url),{method:'POST',headers:{authorization:'Bearer '+connection.token,'content-type':'application/json'},body:JSON.stringify({sessionId:sid,...body})});if(!response.ok)throw new Error('bridge refused');await response.json();};
 const collector=createServer(async(req,res)=>{
  let body='';for await(const chunk of req)body+=chunk;
- const value=JSON.parse(body);res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({installed:true,jobIds:value.jobIds}));
+ const value=JSON.parse(body);if(value.action==='bind-run'){if(${JSON.stringify(rebindMode)}==='hang')return;if(${JSON.stringify(rebindMode)}==='refuse'){res.writeHead(403,{'content-type':'application/json'});res.end('{}');return;}connection.runToken=value.runToken;res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({bound:true}));return;}res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({installed:true,jobIds:value.jobIds}));
  if(++collections===${resume ? 2 : 1})setTimeout(()=>{
    event('job/settled',{jobId:'bash-owned'});
    setTimeout(()=>{delivery=post('/native/event',{event:{type:'settled',job:{id:'bash-owned',owner:sid,kind:'bash',status:'completed'},output:{chunks:[{text:'preserved output'}]}}});},60);
@@ -149,4 +149,15 @@ for (const nativeVersion of ['0.2.2-alpha.2', '0.2.2-rc.5']) test(`real ${native
     assert.match(readFileSync(fact.nativeJobResults.path, 'utf8'), /preserved output/);
     assert.ok(f.pids.every(pid => !alive(pid)));
   });
+});
+
+
+for (const mode of ['refuse','hang']) test(`native handoff ${mode} during run-capability rebind settles every process before rejecting`, async t => {
+  const f=sdkFixture(t,true,'0.2.2-rc.5',0,mode);
+  await executeDshTurn(f.options,f.input('first'));
+  t.after(()=>f.held().control.close('fixture cleanup'));
+  const next={...f.input('reply'),session:f.session(),deadlineAt:new Date(Date.now()+300).toISOString()};
+  await assert.rejects(f.held().control.resume(next), mode==='hang'?error=>error.code==='EXECUTION_BUDGET_EXHAUSTED':/capability update failed/);
+  await assert.rejects(f.held().control.closed);
+  assert.ok(f.pids.every(pid=>!alive(pid)));
 });

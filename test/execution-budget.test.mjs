@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS, withExecutionBudget, copyExecutionReceipt } from '../src/runtime/execution-budget.mjs';
+import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS, EXECUTION_SCOPE, withExecutionBudget, copyExecutionReceipt } from '../src/runtime/execution-budget.mjs';
+import { createManagedJobs } from '../src/runtime/jobs.mjs';
 import { RuntimeMachineGuard } from '../src/runtime/machine-guard.mjs';
 import { coordinationFailure, runBoundedWorkEvent } from '../src/runtime/coordination.mjs';
 import { assessmentFailure } from '../src/runtime/assessment.mjs';
@@ -254,5 +255,69 @@ test('native default metadata preserves ordinary worker queue timing and never w
     await f.guard.driver(driver, kind).run({ runId: `${kind}-${supplied}`, ...(supplied === undefined ? {} : { timeoutMs: supplied }) });
     assert.equal(observed.timeoutMs, expected);
     assert.equal(observed.deadlineAt, at(50 + expected));
+  }
+});
+
+
+test('managed tools bind after admission and close at native completion, before slow cleanup', async () => {
+  const clock = { now: 0 }, events = []; let binding;
+  const f = machine(clock, () => { clock.now = 70_000; return { acquired: true, slot: {} }; });
+  const scope = { completeExecution() { events.push('complete'); }, resumeExecution() { events.push('resume'); }, closeExecution() { events.push('close'); } };
+  await f.guard.model(async input => {
+    assert.equal(input.jobs, scope); assert.equal(binding.deadlineAt, at(170_000));
+    clock.now = 131_000; binding.check('first-tool');
+    input[EXECUTION_COMPLETED](131_000); assert.deepEqual(events, ['bind', 'complete']);
+    clock.now = 180_000; assert.equal(f.released.length, 0);
+    return { state: 'ready' };
+  }, { runId: 'late-tool', timeoutMs: 100_000, [EXECUTION_SCOPE](value) { binding = value; events.push('bind'); return scope; } }, 'worker');
+  assert.equal(events.at(-1), 'close'); assert.equal(f.released.length, 1);
+});
+
+test('managed tools refuse an unbounded custom execution before calling its driver', async () => {
+  const f = machine({ now: 0 }, () => ({ acquired: true, slot: {} })); let calls = 0;
+  await assert.rejects(f.guard.model(async () => { calls++; }, { runId: 'unbounded', [EXECUTION_SCOPE]() { calls++; } }, 'worker'), { code: 'MISSING_EXECUTION_BUDGET' });
+  assert.equal(calls, 0); assert.equal(f.released.length, 1);
+});
+
+test('failure revokes the scope and a retry binds the original deadline', async () => {
+  const clock = { now: 0 }, deadlines = [], closed = [];
+  const f = machine(clock, () => ({ acquired: true, slot: {} }));
+  const input = { runId: 'scope-retry', timeoutMs: 100, [EXECUTION_SCOPE](value) {
+    deadlines.push(value.deadlineAt); return { completeExecution() {}, resumeExecution() {}, closeExecution() { closed.push(value.deadlineAt); } };
+  } };
+  await assert.rejects(f.guard.model(async () => { clock.now = 40; throw Object.assign(new Error('fork'), { code: 'EAGAIN' }); }, input, 'worker'), { code: 'EAGAIN' });
+  await f.guard.model(async () => 'done', input, 'worker');
+  assert.deepEqual(deadlines, [at(100), at(100)]); assert.deepEqual(closed, deadlines);
+});
+
+
+test('a real managed scope can safely retry before starting while old callbacks stay revoked', async t => {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'scope-retry-'))), records=new Map();
+  const manager=createManagedJobs({projectRoot:root,parent:{ticketId:'ticket',assignmentId:'assignment',runId:'retry-run',workspace:{projectRoot:root,path:root,state:'ready',mode:'in-place'},scope:{instruction:'Check the workspace',paths:['.']}},profiles:{check:{kind:'command',version:'1',command:process.execPath,args:['-e','process.exit(0)'],environment:'host',allowHostExecution:true,timeoutMs:1000}},journal:{list:()=>[...records.values()],save:record=>records.set(record.id,structuredClone(record))},wakeParent(){},slotChanged(){}});
+  t.after(async()=>{await manager.close();rmSync(root,{recursive:true,force:true});});
+  const f=machine({get now(){return Date.now();}},()=>({acquired:true,slot:{}})), deadlines=[];
+  const input={runId:'retry-run',timeoutMs:5000,[EXECUTION_SCOPE](binding){deadlines.push(binding.deadlineAt);return manager.forTurn({runId:binding.runId,attemptToken:binding.attemptToken}).bindExecution(binding);}};
+  let previous;
+  await assert.rejects(f.guard.model(async scoped=>{previous=scoped.jobs;throw Object.assign(new Error('before spawn'),{code:'EAGAIN'});},input,'worker'),{code:'EAGAIN'});
+  await f.guard.model(async scoped=>{
+    assert.notEqual(scoped.jobs,previous);
+    assert.throws(()=>previous.launch({profileId:'check'}),{code:'JOB_EXECUTION_INACTIVE'});
+    const handle=scoped.jobs.launch({profileId:'check'});
+    assert.equal((await scoped.jobs.wait(handle.id)).status,'completed');return {state:'ready'};
+  },input,'worker');
+  assert.equal(deadlines[0],deadlines[1]);assert.equal(records.size,1);
+});
+
+
+test('a failing managed scope close cannot skip budget disposal or slot release', async () => {
+  for (const failExecution of [false,true]) {
+    const f=machine({get now(){return Date.now();}},()=>({acquired:true,slot:{}}));
+    const closeError=new Error('scope persistence fence'), executionError=new Error('original execution failure');
+    let signal;
+    const input={runId:'failing-close',timeoutMs:30,[EXECUTION_SCOPE]() {return {completeExecution(){},resumeExecution(){},closeExecution(){throw closeError;}};}};
+    await assert.rejects(f.guard.model(async value=>{signal=value.signal;if(failExecution)throw executionError;return 'ok';},input,'worker'),error=>error===(failExecution?executionError:closeError));
+    assert.equal(f.released.length,1);assert.equal(f.guard.executionBudgets.size,0);
+    await new Promise(resolve=>setTimeout(resolve,50));
+    assert.equal(signal.aborted,false,'disposed execution timers cannot fire after a failed close hook');
   }
 });

@@ -247,7 +247,7 @@ export interface DriverSession {
 /** Shared input for registered adapters; direct Driver injection is not supported. */
 /** Optional host ownership contract; supported only by verified native versions. */
 export interface NativeHandoffRecord {
-  version:1;id:string;driver:string;nativeVersion:string;ticketId:string;assignmentId:string;originRunId:string;
+  version:1|2;phase?:'background'|'preview';backgroundStartedAt?:string;id:string;driver:string;nativeVersion:string;ticketId:string;assignmentId:string;originRunId:string;
   session:DriverSession;cwd:string;configDigest:string;deadlineAt:string;guardianPids:number[];jobIds:string[];
   reportBoundary:{state:'waiting'|'blocked'|'failed'|'ready';assistantSequence:number;terminalSequence:number;question?:string|null};
   status?:'holding'|'resuming'|'closing'|'completed'|'interrupted'|'transferred';
@@ -708,6 +708,7 @@ export interface ProjectObserver {
   capabilities():{version:1};
   /** Also checked by every query. Missing/replaced state invalidates the session with WATCH_REOPEN_REQUIRED. */
   assertCurrent():ProjectObservationIdentity;
+  readJobsSettings():{revision:number;settings:ManagedJobsSettings|null;at?:string};
   readTicket(id:string):TicketObservation;
   findTicketsByHostReferences(references:HostReference[]):Array<{reference:HostReference;matches:ObservedTicketReference[]}>;
   hostFactsCapabilities():{version:1};
@@ -975,7 +976,8 @@ export interface AgentDriver {
   reportVersion: 2;
   capabilities?: Partial<DriverCapabilities>;
   run(input: DriverRunInput & {
-    jobs?:ManagedJobs;jobProfiles?:Array<{id:string;kind:string;description:string;preview?:boolean}>;
+    nativeBackgroundTimeoutMs?:number;nativeBackgroundDeadlineAt?:string;
+    jobs?:ManagedJobTurn;jobProfiles?:Array<{id:string;kind:string;description:string;preview?:boolean}>;
     agentTools?:WorkerToolHost;
     contextDelivered?(input:{records:ContextRecordReference[]}):void;
     progress(report: DriverReportV2): void;
@@ -1158,7 +1160,7 @@ export function createGitHubRepositorySource(config:GitHubConfig,options?:{
 export function createGitHubNotificationsSource(config:GitHubConfig, options?:Parameters<typeof createGitHubRepositorySource>[1]):SourceAdapter;
 export interface ManagedJobsSettings {
   profiles:Record<string,({kind:'command';preview?:{url:string;ttlMs?:number}} & Omit<VerificationProfile,'kind'>)|{kind:'agent';version:string;instruction:string;paths:string[];timeoutMs?:number;maxTurns?:number}>;
-  paths:string[];limits?:{maxJobs?:number;maxActive?:number;maxDepth?:number;maxDurationMs?:number};
+  paths:string[];limits?:{maxJobs?:number;maxActive?:number;maxDepth?:number;backgroundTimeoutMs?:number;maxPreviewTtlMs?:number};
   lifecycle?:'turn'|'assignment';childWorkspace?:'project'|'parent-snapshot';
   childExecution?:Omit<NonNullable<ExecutorSettings['execution']>,'enableAgentTools'|'contextLimits'>;
 }
@@ -1183,9 +1185,12 @@ export interface ManagedJobRecoveryInspection {
   evidence?:{source:'managed-job.execution';resultDigest:string;executionProfileDigest:string;jobToken:string};
 }
 export interface ManagedJobs {
+  readonly diagnosticError:{runId:string;phase:string;at:string;deadlineAt?:string;code?:string;error:string}|null;
+  diagnostics():Array<{runId:string;phase:string;at:string;deadlineAt?:string;code?:string;error:string}>;
   readonly persistent:boolean;
+  forTurn(input:{runId:string;attemptToken?:string}):ManagedJobTurn;
   beginTurn(input:{runId:string;slotChanged?(event:Record<string,unknown>):void|Promise<void>}):this;
-  endTurn(options?:{handoff?:boolean}):Promise<{pending:number;previews:number;holdsSlot:boolean}>;
+  endTurn(options?:{handoff?:boolean;outcome?:'completed'|'failed'|'cancelled'|'timed-out'}):Promise<{pending:number;previews:number;holdsSlot:boolean}>;
   launch(request:{profileId:string;text?:string;paths?:string[]},options?:{requestId?:string}):{id:string;done:Promise<ManagedJobRecord>};
   /** Queues a scoped follow-up behind the current child turn; never replays an uncertain execution. */
   message(id:string,request:{text:string},options?:{requestId?:string}):{id:string;messageId:string;status:string;done:Promise<ManagedJobRecord>};
@@ -1198,10 +1203,17 @@ export interface ManagedJobs {
   renewPreview(id:string,options?:{ttlMs?:number}):Promise<PreviewLease>;
   closePreview(id:string):Promise<ManagedJobRecord>;
 }
+export interface ManagedJobTurn extends Pick<ManagedJobs,'persistent'|'get'|'list'|'launch'|'message'|'resume'|'wait'|'cancel'|'handoff'|'preview'|'renewPreview'|'closePreview'|'close'> {
+  bindExecution(input:{runId?:string;attemptToken?:string;deadlineAt:string;signal?:AbortSignal;check?(phase?:string):void}):this;
+  completeExecution():void;
+  resumeExecution():void;
+  closeExecution():void;
+}
 export function normalizeManagedJobsSettings(settings:ManagedJobsSettings):ManagedJobsSettings;
 export function createManagedJobs(options:{
   projectRoot:string;parent:{ticketId:string;assignmentId:string;runId:string;workspace:Workspace;scope:{instruction:string;paths:string[]};depth?:number};
   profiles:ManagedJobsSettings['profiles'];limits?:ManagedJobsSettings['limits'];signal?:AbortSignal;persistentMode?:boolean;redactedEnvironmentKeys?:string[];
+  onExecutionEvent?(event:{runId:string;phase:string;deadlineAt?:string;at:string;code?:string}):void;
   journal:{list():ManagedJobRecord[];save(record:ManagedJobRecord):void};wakeParent(event:Record<string,unknown>):void;
   assertActive?():void;
   slotChanged?(event:Record<string,unknown>):void|Promise<void>;

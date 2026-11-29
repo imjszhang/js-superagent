@@ -43,7 +43,10 @@ export const dshSdkAdapter = {
     return { executable: execution.executable ?? 'dsh', environment: {}, credentialEnvNames: [execution.backend.apiKeyEnv] };
   },
   coordinatorExecution(execution) { return { ...stripCoordinatorTools(execution), permission: 'read-only' }; },
-  validateLease: validateNativeHandoff,
+  validateLease(record) {
+    if (record?.version !== 2) throw new Error('Legacy DSH native lease is read-only; stop and inspect its owner before starting new work');
+    return validateNativeHandoff(record);
+  },
   async probe(execution, { timeoutMs }) {
     const { driver, adapterVersion, requiredCapabilities, ...options } = execution;
     try { const value = await probeDsh(options, { timeoutMs }); return [{ name: 'executable', status: 'passed', message: `Compatible DSH ${value.version}; provider and model access remain unverified.` }]; }

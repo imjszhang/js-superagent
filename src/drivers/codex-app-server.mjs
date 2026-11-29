@@ -1,3 +1,4 @@
+import { jobRejection } from './job-rejection.mjs';
 import { withExecutionBudget, EXECUTION_COMPLETED, ExecutionBudgetExhausted, EXECUTION_TIMEOUT_MS } from '../runtime/execution-budget.mjs';
 import { parseAssessmentReport } from '../runtime/assessment.mjs';
 import { spawn } from 'node:child_process';
@@ -253,15 +254,16 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
             return { contentItems: [{ type: 'inputText', text: value }], success: true };
           } catch (cause) {
             const detail = String(cause?.message ?? cause);
-            const category = /budget|capacity/i.test(detail) ? 'budget-or-capacity' : /scope|path|workspace/i.test(detail) ? 'scope' : /identity|unknown/i.test(detail) ? 'unknown-identity' : /invalid|must be|required/i.test(detail) ? 'invalid-arguments' : 'unavailable';
+            const typed = jobRejection(cause);
+            const category = typed?.category ?? (/budget|capacity/i.test(detail) ? 'budget-or-capacity' : /scope|path|workspace/i.test(detail) ? 'scope' : /identity|unknown/i.test(detail) ? 'unknown-identity' : /invalid|must be|required/i.test(detail) ? 'invalid-arguments' : 'unavailable');
             let diagnostic = detail.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, '[redacted]')
               .replace(/\b(?:gh[pousr]_[A-Za-z\d_]+|github_pat_[A-Za-z\d_]+|sk-[A-Za-z\d_-]{12,})\b/g, '[redacted]');
             for (const [key, value] of Object.entries(process.env)) if (value && value.length >= 4 && (environmentKeys.includes(key) || /token|secret|password|private.?key|credential/i.test(key))) diagnostic = diagnostic.replaceAll(value, '[redacted]');
             writeSync(err, JSON.stringify({ type: 'host-tool-rejected', callId: params.callId, tool: String(params.tool).slice(0, 160), category, message: diagnostic.slice(0, 2000) }) + '\n');
-            const hint = category === 'invalid-arguments' ? 'Check required fields and types in the tool schema. Command profiles take only profileId; optional agent text uses the trusted profile instruction.'
+            const hint = typed?.hint ?? (category === 'invalid-arguments' ? 'Check required fields and types in the tool schema. Command profiles take only profileId; optional agent text uses the trusted profile instruction.'
               : category === 'unknown-identity' ? 'Use only IDs from the current trusted profile catalog or scoped context.'
                 : category === 'budget-or-capacity' ? 'Inspect or wait for existing work; do not start additional work beyond the configured budget.'
-                  : category === 'scope' ? 'Keep requested paths and actions within this assignment scope.' : 'Inspect available capabilities or report the blocker to the host.';
+                  : category === 'scope' ? 'Keep requested paths and actions within this assignment scope.' : 'Inspect available capabilities or report the blocker to the host.');
             return { contentItems: [{ type: 'inputText', text: JSON.stringify({ error: 'Host tool request was rejected; stay within this active assignment and its available capabilities.', category, hint }) }], success: false };
           }
         });

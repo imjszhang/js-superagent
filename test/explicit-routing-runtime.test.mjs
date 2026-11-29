@@ -27,7 +27,7 @@ test('explicit operator request creates one original-linked ticket without candi
  const event=f.runtime.coordinationStatus().events.find(e=>e.id==='one');assert.equal(event.status,'completed');assert.equal(event.receipts[0].kind,'route');
  assert.equal(f.runtime.getDomainTicket(f.runtime.list()[0].id).mandate.scope,'Implement the requested feature');
  f.runtime.coordinate({id:'one',text:'Implement the requested feature'});await f.runtime.runNext();assert.equal(f.runtime.list().length,1);
- const s=f.store();assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,16);assert.equal(s.getMeta(`assessment-origin:${event.routing.triggerId}`).eventId,'one');s.close();
+ const s=f.store();assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,17);assert.equal(s.getMeta(`assessment-origin:${event.routing.triggerId}`).eventId,'one');s.close();
 });
 test('unrelated ticket observation changes do not stale an independent operator route',async t=>{
  let f,target;f=fixture(t,input=>{if(target){const s=f.store();const meta=s.getMeta(`ticket:${target}`);s.setMeta(`ticket:${target}`,{...meta,updatedAt:new Date().toISOString(),executionObservation:{state:'active',at:new Date().toISOString()}});s.close();}return route(input);});
