@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createProjectAgent, createHarnessRegistry, createManagementServer, isolatedMachineDirectory } from './helpers/runtime-fixture.mjs';
 import { Store } from '../src/store.mjs';
 import { CoordinationInbox, coordinationFailure, runBoundedWorkEvent } from '../src/runtime/coordination.mjs';
+import { copyExecutionReceipt } from '../src/runtime/execution-budget.mjs';
 const reply = { summary: 'Status', actions: [{ kind: 'reply', ticketId: null, text: 'Waiting for review' }] };
 function fixture(t, handleEvent) {
   const root = mkdtempSync(join(tmpdir(), 'js-superagent-w8-w11-')), opened = [];
@@ -111,4 +112,28 @@ test('W11 expanded records are version checked and native session context cannot
   f.callbacks.handleEvent = input => { assert.throws(() => input.readContext({ resource: 'filesystem', recordId: '/etc/passwd' }), /Invalid coordination read/); return reply; };
   runtime.coordinate({ id: 'bounded', text: 'Only project records' }); await runtime.runNext();
   assert.equal(runtime.coordinationStatus().events.find(row => row.id === 'bounded').status, 'completed');
+});
+
+
+test('a timely receipt only exempts cleanup time, never stale authority at coordination commit', t => {
+  const f = fixture(t, () => reply); f.open(); let ms = 1000;
+  f.store(db => {
+    const inbox = new CoordinationInbox(db, { now: () => new Date(ms).toISOString() });
+    for (const id of ['timely-cleanup', 'late-result', 'authority-changed']) {
+      inbox.enqueue({ id, kind: 'operator', text: 'Status?', actor: { source: 'local', kind: 'human', id: 'operator' } });
+      inbox.begin(id, { timeoutMs: 1000 });
+    }
+    ms = 2500; let applications = 0;
+    const host = { currentPolicyVersion: () => 'policy', currentContextVersion: () => 'context', validateAction: () => true, applyAction: () => { applications++; } };
+    const complete = (id, result, hooks = host) => {
+      const event = inbox.get(id);
+      return inbox.complete(id, { expectedVersion: event.version, expectedGeneration: event.generation,
+        policyVersion: 'policy', contextVersion: 'context', context: {}, result }, hooks);
+    };
+    const done = complete('timely-cleanup', copyExecutionReceipt(1500, structuredClone(reply)));
+    assert.equal(done.status, 'completed'); assert.equal(done.completedAt, new Date(ms).toISOString()); assert.equal(applications, 1);
+    assert.throws(() => complete('late-result', structuredClone(reply)), error => error.code === 'EXECUTION_BUDGET_EXHAUSTED');
+    assert.throws(() => complete('authority-changed', copyExecutionReceipt(1500, structuredClone(reply)), { ...host, currentPolicyVersion: () => 'changed' }), /policy changed/);
+    assert.equal(applications, 1); assert.equal(inbox.get('authority-changed').status, 'pending');
+  });
 });

@@ -1,3 +1,4 @@
+import { createExecutionBudget, copyExecutionReceipt, EXECUTION_CONTINUING } from './execution-budget.mjs';
 import { createHash } from 'node:crypto';
 
 const PREFIX = 'coordination:event:';
@@ -44,6 +45,7 @@ export function normalizeWorkRetry(value = {}) {
   return result;
 }
 export function coordinationFailure(error) {
+  if (error?.code === 'EXECUTION_BUDGET_EXHAUSTED') return 'exhausted';
   const message = String(error?.message ?? error);
   if(error?.failureKind==='stale'||error?.code==='assessment_context_changed')return 'stale';
   if(error?.code==='EXECUTION_BUDGET_EXHAUSTED')return 'exhausted';
@@ -90,20 +92,20 @@ function outputShape(check) {
 
 /** Same bounded host-read pattern as candidate assessment, with project-local discovery. */
 export async function runBoundedWorkEvent(input, { call, timeoutMs = 120000, maxReads = 3, maxBytes = 32000, now = () => Date.now() } = {}) {
-  const deadline = now() + timeoutMs, facts = [], context = structuredClone(input.context ?? {}); let bytes = 0, corrections = 0;
+  const budget = createExecutionBudget({ deadlineAt: input.deadlineAt, timeoutMs, signal: input.signal, now }), deadline = Date.parse(budget.deadlineAt), facts = [], context = structuredClone(input.context ?? {}); let bytes = 0, corrections = 0;
   for (let turn = 0; turn <= maxReads; turn++) {
     let value, correction;
     for (;;) {
       if (input.signal?.aborted) throw new Error('Coordination cancelled');
-      const remainingMs = deadline - now(); if (remainingMs <= 0) throw new Error('Coordination time budget exhausted');
+      const remainingMs = budget.remaining('coordination');
       try {
         value = await call({ turn, facts, context, remainingMs, correction, corrections });
         if (input.signal?.aborted) throw new Error('Coordination cancelled');
-        if (now() >= deadline) throw new Error('Coordination time budget exhausted');
+        budget.checkResult(value, 'coordination-result');
         if (value?.kind !== 'read') {
           if (value?.kind !== undefined && value.kind !== 'result' || value?.read != null) throw new WorkEventOutputError('Invalid coordination work-event result');
           const { kind, read, ...result } = value ?? {};
-          return validateWorkEventResult(result, { event: input.event, context });
+          return copyExecutionReceipt(value, validateWorkEventResult(result, { event: input.event, context }));
         }
         if (Object.keys(value).some(key => !['kind', 'summary', 'actions', 'read'].includes(key)) || !Array.isArray(value.actions) || value.actions.length) throw new WorkEventOutputError('Read proposals cannot execute actions');
         break;
@@ -114,7 +116,10 @@ export async function runBoundedWorkEvent(input, { call, timeoutMs = 120000, max
       }
     }
     if (turn === maxReads || typeof input.readContext !== 'function') throw new Error('Coordination read budget exhausted or reader unavailable');
+    budget.check('coordination-read-start');
+    input[EXECUTION_CONTINUING]?.();
     const record = await input.readContext(value.read);
+    budget.check('coordination-read');
     bytes += Buffer.byteLength(JSON.stringify(record)); if (bytes > maxBytes) throw new Error('Coordination context byte budget exhausted');
     facts.push(record);
     context.tickets = [...new Map([...(context.tickets ?? []), ...(record.tickets ?? [])].map(ticket => [ticket.id, ticket])).values()];
@@ -269,7 +274,7 @@ export class CoordinationInbox {
       if (!event || event.version !== expectedVersion) throw new Error('Stale coordination event');
       if (event.status === 'completed') return event;
       if (event.status !== 'pending' || expectedGeneration !== undefined && event.generation !== expectedGeneration) throw new Error('Coordination event is not pending or its generation changed');
-      if (event.deadlineAt && Date.parse(event.deadlineAt) <= Date.parse(this.now())) throw new Error('Coordination time budget exhausted');
+      if (event.deadlineAt) createExecutionBudget({ deadlineAt: event.deadlineAt, now: () => Date.parse(this.now()) }).checkResult(result, 'coordination-commit');
       if (synchronous(host.currentPolicyVersion()) !== policyVersion || synchronous(host.currentContextVersion()) !== contextVersion) throw new Error('Coordination context or policy changed; reassessment required');
       const normalized = validateWorkEventResult(result, { event, context });
       const actions = normalized.actions.map((action, index) => ({ ...action, id: `coordination:${event.id}:${index}` }));

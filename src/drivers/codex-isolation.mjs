@@ -1,4 +1,5 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { execFileProbe } from './executable-probe.mjs';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -78,13 +79,13 @@ export async function readCodexIsolationConfig({ executable, cwd, env, args, sig
 
 /** Explicit feature support is required; a permissive parser silently ignoring flags is insufficient. */
 async function verifyFeatureSupport({ executable, cwd, env, args, signal, requiredFeatures }) {
-  const output = await new Promise((resolve, reject) => execFile(executable, [...args, 'features', 'list'],
-    { cwd, env, signal, timeout: 10_000, maxBuffer: LIMIT, encoding: 'utf8', windowsHide: true },
-    (error, stdout) => {
-      if (!error) { resolve(stdout);return; }
-      if (['ENOENT', 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE'].includes(error.code)) reject(Object.assign(new Error(`Codex isolation probe could not launch (${error.code}); no model turn was started`), { code: error.code }));
-      else reject(failure());
-    }));
+  let output;
+  try { ({ stdout: output } = await execFileProbe(executable, [...args, 'features', 'list'],
+    { cwd, env, signal, timeout: 10_000, maxBuffer: LIMIT, encoding: 'utf8', windowsHide: true })); }
+  catch (error) {
+    if (['ENOENT', 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE'].includes(error.code)) throw Object.assign(new Error(`Codex isolation probe could not launch (${error.code}); no model turn was started`), { code: error.code });
+    throw failure();
+  }
   const flags = new Map(output.split('\n').flatMap(line => { const match = /^(\S+)\s+.+\s+(true|false)\s*$/.exec(line);return match ? [[match[1], match[2]]] : []; }));
   if (BLOCKED_CODEX_FEATURES.some(name => flags.get(name) !== 'false') || Object.entries(requiredFeatures).some(([name, value]) => flags.get(name) !== String(value))) throw failure();
 }

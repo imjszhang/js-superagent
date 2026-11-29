@@ -21,6 +21,12 @@ export function openSupervisedProcess({ label, executable, args, cwd, env, signa
     if (!Number.isFinite(deadline) || deadline <= Date.now() || deadline > Date.now() + 86400000) throw new Error(`Invalid ${label} owner deadline`);
     clearTimeout(timer); timer = setTimeout(() => abort(new Error(`${label} execution timed out`)), Math.max(1,deadline-Date.now()));
   };
+  const beginCleanup = () => {
+    clearTimeout(timer);
+    // A timely native result ends execution, not ownership. Bound its graceful
+    // shutdown separately, then still await the guardian's verified exit.
+    timer = setTimeout(() => abort(Object.assign(new Error(`${label} cleanup timed out`), { code: 'NATIVE_CLEANUP_TIMEOUT' })), killGraceMs + 10_000);
+  };
   setDeadline(Date.now()+timeoutMs);
   let currentSignal = signal;
   currentSignal?.addEventListener('abort', cancel, { once: true });
@@ -89,7 +95,7 @@ export function openSupervisedProcess({ label, executable, args, cwd, env, signa
   });
   closed.catch(() => {});
   if (signal?.aborted) cancel();
-  return { ready, closed, abort, setDeadline, setSignal(next) { currentSignal?.removeEventListener('abort', cancel); currentSignal = next; currentSignal?.addEventListener('abort', cancel, { once: true }); if (currentSignal?.aborted) cancel(); }, write(value) {
+  return { ready, closed, abort, setDeadline, beginCleanup, setSignal(next) { currentSignal?.removeEventListener('abort', cancel); currentSignal = next; currentSignal?.addEventListener('abort', cancel, { once: true }); if (currentSignal?.aborted) cancel(); }, write(value) {
     if (failure || outcome) throw new Error(`${label} process is not writable`);
     const data = JSON.stringify(value) + '\n'; if (Buffer.byteLength(data) > 1024 * 1024) throw new Error(`${label} input exceeds 1 MiB`);
     send({ type: 'write', data });

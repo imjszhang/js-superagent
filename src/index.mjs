@@ -1842,6 +1842,7 @@ export class ProjectRuntime {
       };
       guard(() => rememberMaterials());
       const result = await assessor.handleEvent({ event:modelEvent, context: snapshot.context, projectRoot: this.projectRoot, runId,
+        deadlineAt: event.deadlineAt,
         timeoutMs: Math.max(1, Date.parse(event.deadlineAt) - Date.parse(this.#now())),
         readContext: request => guard(() => { const record = reader.read(request); rememberMaterials(); return record; }),
         signal: this.#assessmentAbort.signal, session: this.#store.getMeta(sessionKey),
@@ -2435,13 +2436,13 @@ export class ProjectRuntime {
       const routeCap=this.#store.getMeta(`routing-eval:${candidate.evalId}`)?.deadlineAt;
       const originCaps=candidate.triggers.map(trigger=>this.#store.getMeta(`assessment-origin:${trigger.id}`)).filter(origin=>origin?.routingVersion===1).map(origin=>origin.deadlineAt);
       const inheritedDeadline=new Date(Math.min(Date.parse(this.#store.threads.get(candidate.thread.key)?.evaluating?.deadline),...originCaps.map(Date.parse),...(routeCap?[Date.parse(routeCap)]:[]))).toISOString();
-      outcome = await assessor.assess({ ...(routeCap||originCaps.length?{deadlineAt:inheritedDeadline}:{}), candidate:assessmentCandidate, projectRoot: this.projectRoot, runId,
+      outcome = await assessor.assess({ deadlineAt:inheritedDeadline, candidate:assessmentCandidate, projectRoot: this.projectRoot, runId,
         signal: this.#assessmentAbort.signal, rules: settings.policy.rules,
         timeoutMs: Math.max(1, Date.parse(inheritedDeadline) - Date.parse(this.#now())),
-        onAssessmentAttempt: update => guard(() => {
+        onAssessmentAttempt: (update, completion) => guard(() => {
           progress = { attempts: update.attempts, corrections: update.corrections, retries: update.retries ?? 0, phase: update.phase };
           this.#store.setMeta(`assessment:${candidate.evalId}`, { ...recordBase, ...progress, status: 'running', at: this.#now() });
-        }),
+        }, completion),
         contextReferences:sourceContext.contextReferences,
         ...(materialReader ? {contextRecordReferences:materialReader.references} : {}),
         readContextRecord: async (resource, id, options) => {
@@ -2512,7 +2513,7 @@ export class ProjectRuntime {
           if(!budget.allowed)throw new Error(`Routing includes unavailable bot review work (${budget.reason}); inspect and split the candidate`);
         }
         return recordCompletion(applied);
-      });
+      }, outcome);
       if (!result.applied && this.isPaused()) throw new Later('Assessment is waiting for resume');
     } catch (error) {
       if (error instanceof Later) throw error;
@@ -5983,9 +5984,12 @@ export class ProjectRuntime {
             this.#store.setMeta(`input-adoption:${execution.runId}`, structuredClone(adoption)); this.#save(meta);
           }
         });
+        const recoveryBudget = createExecutionBudget({ ...(recoveryRemaining === null ? {} : { deadlineAt: runMeta.recovery.deadlineAt }), signal: this.#controller.signal });
+        recoveryBudget.check('worker-prepared');
         const runInput={ projectRoot: workspace.path, sourceProjectRoot: this.projectRoot, workspace,
           ticket: structuredClone(snapshot), runId: execution.runId,
-          assignmentId: execution.assignmentId, domainTicket: this.#store.tickets.get(execution.ticketId), signal: recoveryRemaining===null?this.#controller.signal:AbortSignal.any([this.#controller.signal,AbortSignal.timeout(Math.floor(recoveryRemaining))]),
+          assignmentId: execution.assignmentId, domainTicket: this.#store.tickets.get(execution.ticketId), signal: this.#controller.signal,
+          timeoutMs: runMeta.executionConfig?.timeoutMs, ...(recoveryRemaining === null ? {} : { deadlineAt: recoveryBudget.deadlineAt }),
           redactedEnvironmentKeys: [config.github?.app?.privateKeyEnv, config.github?.webhook?.secretEnv].filter(Boolean),
           session: this.getSession(execution.publicId) ?? undefined, checkpoint, registerProcess, progress, inputRead,agentTools,
           ...(runMeta.recovery?.status==='resuming'&&runMeta.recovery.evidence?.finalReportFailure?{recoveryContinuation:{sourceRunId:runMeta.recovery.runId,finalReportFailure:runMeta.recovery.evidence.finalReportFailure}}:{}),

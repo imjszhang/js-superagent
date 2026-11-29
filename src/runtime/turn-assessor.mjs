@@ -1,4 +1,5 @@
 import { explicitRoutingVersion, explicitRoutingSchema, runExplicitRoute, explicitRoutingPrompt } from './explicit-routing.mjs';
+import { createExecutionBudget, ExecutionBudgetExhausted, captureExecutionReceipt, copyExecutionReceipt, EXECUTION_CONTINUING } from './execution-budget.mjs';
 import { randomUUID } from 'node:crypto';
 import { boundedCandidate } from '../context.mjs';
 import { runBoundedAssessment } from '../context-requests.mjs';
@@ -9,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 /** One read-only assessor over a single-turn runner. Prompt wording stays with the caller. */
 export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
+  const nativeTurn = runTurn;
+  runTurn = turn => captureExecutionReceipt(nativeTurn, turn);
   return {
     config: structuredClone(config),
     explicitRoutingVersion,
@@ -25,11 +28,16 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
         } });
     },
     async inspectContinuation(input) {
+      const budget = createExecutionBudget({ deadlineAt: input.deadlineAt, timeoutMs: Math.min(config.timeoutMs, input.timeoutMs ?? config.timeoutMs), signal: input.signal });
+      input = budget.input(input, 'continuation');
       const value = await runTurn({ kind: 'continuation', prompt: continuationPrompt(input.facts), schema: continuationSchema,
-        session: input.session, runId: input.runId, timeoutMs: config.timeoutMs, checkpoint: input.checkpoint, registerProcess: input.registerProcess, input });
-      return validateContinuationDecision(value, input.facts.source);
+        session: input.session, runId: input.runId, timeoutMs: budget.remaining('continuation'), checkpoint: input.checkpoint, registerProcess: input.registerProcess, input });
+      budget.checkResult(value, 'continuation-result');
+      return copyExecutionReceipt(value, validateContinuationDecision(value, input.facts.source));
     },
     async handleEvent(input = {}) {
+      const budget = createExecutionBudget({ deadlineAt: input.deadlineAt, timeoutMs: Math.min(config.timeoutMs, input.timeoutMs ?? config.timeoutMs), signal: input.signal });
+      input = budget.input(input, 'coordination');
       const runId = input.runId ?? `coordination-${randomUUID()}`;
       if (!/^[a-zA-Z0-9_-]{1,110}$/.test(runId)) throw new Error('Invalid coordination runId');
       let session = input.session;
@@ -56,11 +64,13 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
       if (!/^[a-zA-Z0-9_-]{1,110}$/.test(runId)) throw new Error('Invalid assessment runId');
       if (!input.candidate?.evalId || !input.candidate.triggers?.length) throw new Error('Assessment candidate is required');
       let session = input.session, attempts = 0, corrections = 0, retries = 0;
-      const timeoutMs = Math.min(config.timeoutMs, input.timeoutMs ?? config.timeoutMs), deadline = Date.now() + timeoutMs;
-      const progress = (phase, error) => input.onAssessmentAttempt?.({ attempts, corrections, retries, phase, ...(error ? { error: assessmentFailure(error) } : {}) });
+      const executionBudget = createExecutionBudget({ deadlineAt: input.deadlineAt, timeoutMs: Math.min(config.timeoutMs, input.timeoutMs ?? config.timeoutMs), signal: input.signal });
+      input = executionBudget.input(input, 'assessment');
+      const timeoutMs = input.timeoutMs, deadline = Date.parse(input.deadlineAt);
+      const progress = (phase, error, completion) => input.onAssessmentAttempt?.({ attempts, corrections, retries, phase, ...(error ? { error: assessmentFailure(error) } : {}) }, completion);
       return runBoundedAssessment({ candidate: input.candidate, contextReferences: input.contextReferences, contextRecordReferences: input.contextRecordReferences,
         maxReads: config.contextLimits?.maxReads ?? 3, maxBytes: config.contextLimits?.readBytes ?? 32_000,
-        readContextRecord: input.readContextRecord, signal: input.signal, timeoutMs,
+        readContextRecord: input.readContextRecord, signal: input.signal, timeoutMs, deadlineAt: input.deadlineAt, [EXECUTION_CONTINUING]: input[EXECUTION_CONTINUING],
         call: async ({ turn, facts, remainingMs, availableRecords }) => {
           const snapshot = boundedCandidate(input.candidate);
           snapshot.availableRecords = Object.fromEntries(Object.entries(availableRecords).map(([resource, ids]) => [resource, ids.slice(0, 100)]));
@@ -69,10 +79,7 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
           while (true) {
             if (input.signal?.aborted) throw input.signal.reason ?? new Error('Assessment cancelled');
             const budget = Math.min(remainingMs, deadline - Date.now());
-            if (budget <= 0) {
-              const error = new Error('Coordinator assessment time budget exhausted');
-              Object.assign(error, { code: 'assessment_timeout', failureKind: 'timeout', retryable: true, attempts, corrections, exhausted: true }); throw error;
-            }
+            if (budget <= 0) throw new ExecutionBudgetExhausted('assessment');
             attempts++; localAttempts++; progress('running');
             try {
               const prompt = correction ? `The previous assessment was rejected before any action was applied. Correct only its output format: ${correction.message.slice(0, 1000)}. Preserve the authorized intent and scope; do not change targets or actions to bypass authority checks. Return a complete corrected assessment.\n\n${basePrompt}` : basePrompt;
@@ -81,10 +88,12 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
                 runId: `${turn ? `${runId}-read-${turn}` : runId}${suffix}`, timeoutMs: budget,
                 checkpoint: value => { session = value; input.checkpoint?.(value); }, registerProcess: input.registerProcess ?? (() => {}), input });
               if (input.signal?.aborted) throw input.signal.reason ?? new Error('Assessment cancelled');
-              if (Date.now() >= deadline) { const error = new Error('Coordinator assessment time budget exhausted'); Object.assign(error, { code: 'assessment_timeout', failureKind: 'timeout', retryable: true }); throw error; }
+              executionBudget.checkResult(value, 'assessment-result');
               const outcome = validateAssessmentTurn(value, input.candidate);
-              progress(outcome.kind === 'read' ? 'reading' : 'completed');
-              return outcome;
+              const completed = copyExecutionReceipt(value, outcome);
+              if (outcome.kind === 'read') executionBudget.check('assessment-read-start');
+              progress(outcome.kind === 'read' ? 'reading' : 'completed', undefined, completed);
+              return completed;
             } catch (error) {
               Object.assign(error, { attempts, corrections, retries });
               if (input.signal?.aborted) throw error;
@@ -96,6 +105,7 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
               if (assessmentFailure(error).failureKind === 'transient') {
                 const waitMs = 250 * (2 ** retries);
                 if (retries >= 2 || deadline - Date.now() <= waitMs) { error.exhausted = true; throw error; }
+                input[EXECUTION_CONTINUING]?.();
                 retries++; progress('retrying', error);
                 await delay(waitMs, undefined, { signal: input.signal });
                 continue;

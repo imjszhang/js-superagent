@@ -83,7 +83,7 @@ test('format corrections do not replenish the context-read budget', async () => 
 test('host deadline and cancellation stop corrections before another model call', async () => {
   let calls = 0;
   const runner = assessor(async () => { calls++; await delay(20); return { ...accepted, triggerId: trigger.id }; });
-  await assert.rejects(runner.assess({ ...input, timeoutMs: 10 }), error => error.failureKind === 'timeout');
+  await assert.rejects(runner.assess({ ...input, timeoutMs: 10 }), error => error.failureKind === 'exhausted' && error.retryable === false);
   assert.equal(calls, 1);
   calls = 0; const controller = new AbortController();
   await assert.rejects(assessor(async () => { calls++; return { ...accepted, triggerId: trigger.id }; }).assess({ ...input, signal: controller.signal,
@@ -105,5 +105,23 @@ test('only typed transient failures receive bounded delayed retries; auth never 
   await assert.rejects(assessor(async () => { calls++; throw Object.assign(new Error('sign in required'), { code: 'AUTH', statusCode: 401 }); }).assess(input), error => {
     assert.equal(assessmentFailure(error).failureKind, 'authority'); assert.equal(assessmentFailure(error).retryable, false); return true;
   });
+  assert.equal(calls, 1);
+});
+
+
+test('timely native completion survives cleanup but cannot buy a new format-repair turn', async () => {
+  const { EXECUTION_COMPLETED, createExecutionBudget } = await import('../src/runtime/execution-budget.mjs');
+  let calls = 0, completion;
+  const runner = assessor(async turn => {
+    calls++; turn.input[EXECUTION_COMPLETED](Date.now()); await delay(60); return accepted;
+  });
+  const deadlineAt = new Date(Date.now() + 30).toISOString();
+  const result = await runner.assess({ ...input, deadlineAt, onAssessmentAttempt: (update, receipt) => { if (update.phase === 'completed') completion = receipt; } });
+  assert.deepEqual(result, accepted); assert.equal(calls, 1);
+  createExecutionBudget({ deadlineAt }).checkResult(completion);
+  calls = 0;
+  await assert.rejects(assessor(async turn => {
+    calls++; turn.input[EXECUTION_COMPLETED](Date.now()); await delay(60); return { ...accepted, triggerId: trigger.id };
+  }).assess({ ...input, deadlineAt: new Date(Date.now() + 30).toISOString() }), error => error instanceof AssessmentFormatError && error.exhausted === true);
   assert.equal(calls, 1);
 });

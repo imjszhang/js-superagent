@@ -29,9 +29,8 @@ test('missing host capability, changing records and exhausted budgets are explic
 });
 test('time and cancellation are shared across context lookup rounds', async () => {
   let now = 0;
-  const outcome = await runBoundedAssessment({ candidate, timeoutMs: 1000, now: () => now,
-    call: async () => { now = 1001; return read(0); }, readContextRecord: () => record(0) });
-  assert.match(outcome.reason, /time budget/);
+  await assert.rejects(runBoundedAssessment({ candidate, timeoutMs: 1000, now: () => now,
+    call: async () => { now = 1001; return read(0); }, readContextRecord: () => record(0) }), error => error.code === 'EXECUTION_BUDGET_EXHAUSTED' && error.retryable === false);
   const controller = new AbortController(); controller.abort();
   await assert.rejects(runBoundedAssessment({ candidate, signal: controller.signal, call() { throw new Error('not called'); } }), /cancelled/);
 });

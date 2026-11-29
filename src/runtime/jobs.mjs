@@ -139,7 +139,7 @@ export function createManagedJobs(options, shared) {
       let output;
       try {
         output = await driver.run({ projectRoot: owned.path, sourceProjectRoot: projectRoot, workspace: owned, runId, assignmentId: parent.assignmentId,
-          session: previousSession, signal: controller.signal, redactedEnvironmentKeys,
+          session: previousSession, signal: controller.signal, deadlineAt: record.deadlineAt, redactedEnvironmentKeys,
           ticket: { id: record.id, text: state.childText, scope: `${scope.instruction}\nAllowed change paths: ${record.scope.paths.join(', ')}\nTrusted child instruction: ${profile.instruction}`,
             messages: record.messages.filter(item => item.status === 'consumed' || item.id === message.id).map(item => ({ id: item.id, text: item.text, at: item.createdAt })),
             reports: record.turns.filter(item => item.report).map(item => item.report) },

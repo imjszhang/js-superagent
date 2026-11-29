@@ -269,6 +269,8 @@ export interface NativeHandoffHost {
   update(id:string,event:NativeHandoffEvent):void|Promise<void>;
 }
 export interface DriverRunInput {
+    /** Absolute UTC execution cap, inherited by recovery and child turns; cleanup may finish later. */
+    deadlineAt?: string; timeoutMs?: number;
     nativeHandoff?:NativeHandoffHost;nativeHandoffResults?:NativeHandoffRecord[];
     /** Actual execution directory; equals sourceProjectRoot for in-place tasks. */
     projectRoot: string;
@@ -814,6 +816,7 @@ export interface ContinuationDecision {
   kind:'reply'|'work'|'clarify'|'handback';summary:string;question:string|null;base:'target'|'previous-head'|null;
 }
 export interface ContinuationInspectionInput {
+  deadlineAt?:string;timeoutMs?:number;
   projectRoot:string;sourceProjectRoot?:string;runId:string;signal:AbortSignal;
   facts:{scope:string;source:GitHubPullRequest;sources:GitHubPullRequest[];
     messages:unknown[];previousReports:unknown[];target:GitHubContinuation['target']|null};
@@ -1050,7 +1053,7 @@ export interface CoordinationRetrySettings {autoRetry:boolean;maxAttempts:number
 export interface CoordinationResult {summary:string;actions:Array<{kind:'note'|'requestStatus'|'reply'|'stop'|'request'|'manage'|'answer'|'notify'|'retryRequest'|'retryTicket';ticketId:string|null;text:string|null;triggerId?:string|null;expectedVersion?:string|null}>}
 export interface CoordinationReadRequest {resource:'tickets'|'threads'|'triggers'|'decisions'|'requests'|'project';recordId?:string|null;query?:string|null;cursor?:string|null;offset?:number|null}
 export interface CoordinationInput extends Record<string,unknown> {
-  timeoutMs?:number;readContext?(request:CoordinationReadRequest):unknown;
+  deadlineAt?:string;timeoutMs?:number;readContext?(request:CoordinationReadRequest):unknown;
 }
 export interface CoordinationEvent {
   id:string;kind:'follow_up'|'operator'|'report'|'progress'|'question'|'result'|'subscription'|'ended';text:string;ticketId?:string;

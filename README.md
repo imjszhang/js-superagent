@@ -115,6 +115,8 @@ node bin/js-superagent.mjs --project /absolute/path/to/project github webhook-st
 
 ## SDK
 
+执行输入的可选绝对截止、机器准入和原生清理边界见[执行预算](docs/execution-budget.md)。执行预算不改变消费者的业务批次间隔。
+
 持续查询已有完整状态与身份绑定的项目时，先通过 `projectObserverCapabilities().version === 1` 确认能力，再使用 `openProjectObserver({ projectRoot })` 复用只读连接。它不初始化、恢复或启动任务，也不自带轮询；宿主负责周期核对、失效处理与关闭，显式写操作继续使用执行运行时。接口和 SQLite 文件协调边界见[只读观察合同](docs/project-observer.md)与[状态变化提示](docs/state-watch.md)。
 
 包安装后可以这样执行真实任务，沿用本机 Codex 登录，不复制凭据：

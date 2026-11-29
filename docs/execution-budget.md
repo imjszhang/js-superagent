@@ -1,0 +1,30 @@
+# 执行预算与清理边界
+
+运行输入可携带 `deadlineAt?: string`（UTC ISO 时间）和 `timeoutMs?: number`。它不是新的项目配置或业务调度器。有效执行上限取绝对截止点和本轮局部上限的较早者；兼容旧 Harness 的 `timeoutMs`、`signal` 仍传入。耗尽返回 `EXECUTION_BUDGET_EXHAUSTED`，`failureKind: exhausted`、`retryable: false`，不当作可重试的传输超时。
+
+| 入口 | 预算起点与继承 |
+| --- | --- |
+| 协调事件 | 使用首次认领的持久 `deadlineAt`；认领后的机器等待计入预算，自动重试不续期 |
+| source candidate | 使用首次 `candidateDelivered` 后的 Eval 截止；暂停补偿和有限到期 requeue 沿用领域规则 |
+| 普通 Worker | 取得机器执行资格后开始配置预算，业务排队和首次机器排队不扣 Worker 执行时间；同一输入的 before-start 重试不重置已经开始的预算 |
+| recovery / child | 传递已有 recovery/job 截止；排队、准备、执行和续接不重新给满。过期后的 completed-result 只读 inspection 保留，不能启动新执行 |
+| continuation | 可选绝对截止；缺省时从本次 inspector 开始计时 |
+| DSH held resume | 本轮执行与既有 lease/preview 到期取较早上限；不延长已保存租约 |
+
+机器准入在入队、每次获取槽、刚获得槽及共享身份探测前后检查预算。等待过期取消排队，已获得的空槽归还，模型不启动。单个等待者过期不取消其他调用共享的身份探测。父 Worker 等待 child 后重新取得槽也使用原执行预算。`run`、`assess`、`handleEvent`、`inspectContinuation`、`routeExplicit` 使用相同准入保护。
+
+bounded assessment/work-event 的上下文读取、格式修复、退避和下一轮模型都检查真实剩余时间。预算已尽不开始新的读取或重试。Codex 从 `run` 入口覆盖隔离预检，RPC 取自身上限与总剩余的较小值；DSH/Cursor 保留各自协议，版本探测也计入预算。配置校验需要的局部 timeout 下限不能延长绝对上限。只读 executable metadata probe 被取消后仍等待其 child close；这不表示一个已经提交的模型任务可以安全重放。
+
+## 及时结果和慢清理
+
+协议终态与最终文本已经按时收到时，适配器记录内部 completion receipt，停止执行 timer，但不释放进程归属或执行槽。只有完整报告通过现有 schema/业务一致性校验，且受管清理确认结束后，才能返回成功。receipt 使用进程内 WeakMap 和内部回调，不能从模型 JSON、持久数据库或复制出来的业务对象伪造；它不改变报告字段。
+
+receipt 只证明这一轮执行及时结束，不能延长下一次 read、repair、retry 或 defer。最终提交仍在当前时刻复核权限、来源、generation、材料、目标和读集；实际 `completedAt` 仍记录提交时间。没有受信 receipt 的自定义 Harness 返回值按照返回时刻检查，迟到值拒绝。取消和清理错误不能由 receipt 转为成功。
+
+DSH 正常结束在 `shutdown` 前、Cursor 在有效终态后进入独立清理窗口；它包含关闭握手、`killGraceMs` 和额外 10 秒退出核查余量。该窗口耗尽会中止原生进程，仍等待 guardian/树退出和管道关闭，不以计时器到期假定清理成功。未知退出状态继续保留归属。Codex 保持其现有受管工具关闭和 guardian 停止链。DSH 有意 held/handoff/preview 不进入普通结束清理，仍由已授权租约、证据收集、关闭或 TTL 管理。
+
+## 验证范围
+
+离线测试覆盖过期不启动、队列时间、共享 ready 探测、父子槽位重取、before-start 重试、异步读耗尽、原生慢预检/版本探测、直接 SDK 截止、DSH held resume、及时结果跨慢清理和迟到结果拒绝。恢复、continuation、原有上下文与重试合同一并回归；夹具仅调用本地伪 executable，不调用真实模型或渠道。
+
+本变更不修改消费者的业务队列、批次或处理频率。业务核心可独立运行，接入层继续通过公开合同使用组件，业务周期与执行预算分别管理。

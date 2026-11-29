@@ -47,8 +47,10 @@ const report = prompt.includes('Inspect a human follow-up') ? { kind: 'reply', s
   : prompt.includes('ASK_QUESTION') ? { version: 2, state: 'waiting', summary: 'Need a choice', artifacts: [], attention: { question: 'Which format?' }, answers: null }
   : mode === 'bad-report' ? 'not json' : { version: 2, state: 'ready', summary: 'Wrote out.txt', artifacts: ['out.txt'], attention: null, answers: null };
 const final = typeof report === 'string' ? report : JSON.stringify(report);
+if(mode==='late-result')await new Promise(resolve=>setTimeout(resolve,1700));
 send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: final }] } });
 if (mode !== 'no-result') send({ type: 'result', subtype: 'success', is_error: false, result: '正在处理。' + final, duration_ms: 1 });
+if(mode==='slow-cleanup')await new Promise(resolve=>setTimeout(resolve,1700));
 process.exit(0);
 `, { mode: 0o700 });
   return executable;
@@ -193,4 +195,20 @@ test('the Cursor adapter declares launch, login and coordinator settings without
   const rejected = registry.loginProbe({ driver: 'cursor-agent', ...fixture(t, 'unauth').options, apiKeyEnv: 'JS_CURSOR_TEST_KEY' }, { execFileSync });
   assert.equal(rejected.status, 'blocked');
   assert.throws(() => registry.validateExecution({ driver: 'cursor-agent', model: 'm', enableManagedJobs: true }), /Unsupported Cursor options field/);
+});
+
+
+test('Cursor records the timely protocol result separately from slow process shutdown', async t => {
+  const f = fixture(t, 'slow-cleanup');
+  const deadlineAt = new Date(Date.now() + 1500).toISOString();
+  const result = await executeCursorTurn(f.options, { ...f.input, deadlineAt });
+  assert.equal(JSON.parse(result.text).state, 'ready'); assert.ok(Date.now() > Date.parse(deadlineAt));
+  assert.ok(f.pids.every(pid => !alive(pid)));
+});
+
+test('Cursor cannot return a native result received after the absolute execution deadline', async t => {
+  const f = fixture(t, 'late-result');
+  await assert.rejects(executeCursorTurn(f.options, { ...f.input, deadlineAt: new Date(Date.now() + 1500).toISOString() }),
+    error => error.code === 'EXECUTION_BUDGET_EXHAUSTED');
+  assert.ok(f.pids.every(pid => !alive(pid)));
 });

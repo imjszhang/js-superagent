@@ -497,3 +497,12 @@ for (const repair of ['same', 'drift', 'new-report']) test(`public retry checks 
   if (repair !== 'drift') assert.equal(runtime.get(ticket.id).reports.at(-1).summary, repair === 'same' ? staged.summary : 'Verified replacement summary');
   assert.ok(f.pids.every(pid => !alive(pid)));
 });
+
+
+test('DSH accepts a timely result after slow protocol shutdown and still verifies all owned exits', async t => {
+  const f = fixture(t, "if(r.method==='shutdown')await new Promise(resolve=>setTimeout(resolve,1700));");
+  const deadlineAt = new Date(Date.now() + 1500).toISOString();
+  const result = await executeDshTurn(f.options, { ...f.input, deadlineAt });
+  assert.equal(JSON.parse(result.text).state, 'ready'); assert.ok(Date.now() > Date.parse(deadlineAt));
+  assert.ok(f.pids.every(pid => !alive(pid)));
+});

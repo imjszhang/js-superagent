@@ -68,7 +68,7 @@ test('accepted transfer settlement is sent only to its new committed owner', asy
 
 // A bounded fake SDK exercises the real driver and bridge without DSH, a model,
 // or a background service. Job notification deliberately precedes HTTP evidence.
-function sdkFixture(t, resume, nativeVersion) {
+function sdkFixture(t, resume, nativeVersion, resumeDelayMs = 0) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'js-dsh-refusal-'))), executable = join(root, 'sdk.mjs');
   writeFileSync(executable, `#!/usr/bin/env node
 import {createInterface} from 'node:readline';
@@ -96,7 +96,7 @@ for await(const line of createInterface({input:process.stdin})){
   if(!prompts)await post('/native/register',{url:'http://127.0.0.1:'+collector.address().port+'/collect'});
   answer({cwd:process.cwd()});
  }else if(r.method==='session/prompt'){
-  prompts++;const id='input-'+prompts;answer({messageId:id});event('user/message',{id});
+  prompts++;if(prompts>1)await new Promise(resolve=>setTimeout(resolve,${resumeDelayMs}));const id='input-'+prompts;answer({messageId:id});event('user/message',{id});
   if(prompts===1)event('job/registered',{jobId:'bash-owned'});
   const report={version:2,state:'waiting',summary:'Human wording required.',artifacts:[],attention:{question:'Which wording?'}};
   event('assistant/message',{turn:prompts,message:{content:[{type:'text',text:JSON.stringify(report)}]}});event('turn/end',{turn:prompts,reason:{kind:'completed'}});
@@ -119,6 +119,18 @@ for await(const line of createInterface({input:process.stdin})){
   return { root, options, input, pids, facts, updates, session: () => session, held: () => held };
 }
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('held DSH resume honors its active-turn cap without extending the saved lease', async t => {
+  const f = sdkFixture(t, true, '0.2.2-rc.5', 1000);
+  const result = await executeDshTurn(f.options, f.input('first'));
+  assert.ok(result.handoff); t.after(() => f.held().control.close('fixture cleanup'));
+  const leaseDeadline = f.held().record.deadlineAt;
+  await assert.rejects(f.held().control.resume({ ...f.input('reply'), session: f.session(), deadlineAt: new Date(Date.now() + 250).toISOString() }),
+    error => error.code === 'EXECUTION_BUDGET_EXHAUSTED' && error.retryable === false);
+  await assert.rejects(f.held().control.closed, /cancelled|timed out/);
+  assert.equal(f.held().record.deadlineAt, leaseDeadline);
+  assert.ok(f.pids.every(pid => !alive(pid)));
+});
 
 for (const nativeVersion of ['0.2.2-alpha.2', '0.2.2-rc.5']) test(`real ${nativeVersion} driver drains refused collector evidence and preserves old lease ownership`, async t => {
   for (const resume of [true, false]) await t.test(resume ? 'second handoff refused' : 'first handoff refused', async t => {

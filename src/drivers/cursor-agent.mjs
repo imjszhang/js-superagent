@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { withExecutionBudget, EXECUTION_COMPLETED } from '../runtime/execution-budget.mjs';
+import { execFileProbe as exec } from './executable-probe.mjs';
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contextLimits, writeWorkerContextSnapshot } from '../runtime/worker-context.mjs';
@@ -12,7 +12,6 @@ import { createCursorExecutionObserver } from './cursor-observation.mjs';
 import { CURSOR_AGENT_VERSIONS, isSupportedCursorVersion } from './cursor-versions.mjs';
 import { projectStateDirectory } from '../state-paths.mjs';
 
-const exec = promisify(execFile);
 const ID = /^[A-Za-z0-9_-]{1,120}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,255}$/;
 const STATES = ['ready', 'waiting', 'blocked', 'failed', 'dropped'];
@@ -85,14 +84,18 @@ function failureCode(stderr) {
 }
 /** One print-mode turn. The caller owns authorization; the CLI owns nothing after it exits. */
 export async function executeCursorTurn(value, input) {
+  const options = validateCursorOptions(value, { role: input.role ?? 'worker' });
+  return withExecutionBudget(input, options.timeoutMs, bounded => executeCursorTurnBounded(value, bounded));
+}
+async function executeCursorTurnBounded(value, input) {
   const role = input.role ?? 'worker';
   const options = validateCursorOptions(value, { role });
   if (input.adoption) throw Object.assign(new Error('Cursor cannot adopt pending native input'), { code: 'NATIVE_PENDING_WAKEUP_UNSUPPORTED' });
   if (!ID.test(input.runId ?? '') || typeof input.prompt !== 'string' || !input.prompt.trim() || Buffer.byteLength(input.prompt) > 1000 * 1024) throw new Error('Invalid Cursor run identity or prompt');
   if (typeof input.registerProcess !== 'function' || typeof input.checkpoint !== 'function') throw new Error('Cursor requires process registration and session checkpoint callbacks');
   if (input.signal?.aborted) throw new Error('Cursor execution cancelled before launch');
-  const deadline = Date.now() + options.timeoutMs;
-  const version = await probeCursor(options, { signal: input.signal, timeoutMs: Math.min(10000, options.timeoutMs) });
+  const deadline = Math.min(Date.now() + options.timeoutMs, Date.parse(input.deadlineAt));
+  const version = await probeCursor(options, { signal: input.signal, timeoutMs: Math.min(10000, deadline - Date.now()) });
   const remaining = () => { const result = deadline - Date.now(); if (result < 1) throw new Error('Cursor execution timed out before launch'); return result; };
   const namespace = role === 'coordinator' ? 'cursor-agent-assessor' : 'cursor-agent';
   if (input.session && (input.session.driver !== namespace || !isCursorChatId(input.session.id))) throw new Error('Cursor session belongs to a different adapter or role');
@@ -127,7 +130,12 @@ export async function executeCursorTurn(value, input) {
       const content = Array.isArray(event.message?.content) ? event.message.content : [];
       lastAssistant = content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
     }
-    if (event.type === 'result') terminal = event;
+    if (event.type === 'result') {
+      terminal = event;
+      if (terminal.subtype === 'success' && terminal.is_error === false && lastAssistant.trim()) {
+        input[EXECUTION_COMPLETED]?.(); transport.beginCleanup();
+      }
+    }
   };
   let transport;
   try {

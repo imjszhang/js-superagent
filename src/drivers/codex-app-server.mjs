@@ -1,3 +1,4 @@
+import { withExecutionBudget, EXECUTION_COMPLETED, ExecutionBudgetExhausted } from '../runtime/execution-budget.mjs';
 import { parseAssessmentReport } from '../runtime/assessment.mjs';
 import { spawn } from 'node:child_process';
 import { buildWorkerContext, contextLimits as validateContextLimits } from '../runtime/worker-context.mjs';
@@ -133,6 +134,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
       return inspectCodexRecovery({...input,executable,signature:recoverySignature});
     },
     async run(input) {
+      return withExecutionBudget(input, timeoutMs, async (input, budget) => {
       if (process.platform === 'win32') throw new Error('App-server process ownership currently requires macOS or Linux');
       if (!ID.test(input.runId ?? '') || active.has(input.runId)) throw new Error('Invalid or already active runId');
       if (input.session && (input.session.driver !== namespace || !SESSION.test(input.session.id ?? ''))) throw new Error('Invalid app-server session');
@@ -169,6 +171,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
       const isolation = await prepareCodexIsolation({ executable, cwd, env, signal: input.signal,
         extraArgs: ['-c', 'approval_policy="never"', '-c', `sandbox_mode="${coordinator ? 'read-only' : 'workspace-write'}"`, ...(coordinator ? ['--disable', 'shell_tool', '--disable', 'skill_search', '--enable', 'skip_host_skill_discovery', '-c', 'project_doc_max_bytes=0'] : [])],
         ...(coordinator ? { requiredFeatures: { shell_tool: false, skill_search: false, skip_host_skill_discovery: true } } : {}) });
+      budget.check('codex-preflight');
       const out = openSync(join(dir, 'app-server-events.jsonl'), 'wx', 0o600), err = openSync(join(dir, 'app-server-stderr.log'), 'wx', 0o600);
       const supervisor = spawn(process.execPath, [supervisorPath], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
       const requests = new Map(), inputs = new Map();
@@ -192,7 +195,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
         const id = ++next;
         // Native session creation/resumption may include model prewarming. Keep
         // that budget separate from ordinary RPCs and within the overall turn.
-        const requestTimeoutMs = Math.min(timeoutMs, ['thread/start', 'thread/resume'].includes(method) ? startupTimeoutMs : 30_000);
+        const requestTimeoutMs = Math.min(budget.remaining(`codex-rpc:${method}`), ['thread/start', 'thread/resume'].includes(method) ? startupTimeoutMs : 30_000);
         const requestTimer = setTimeout(() => { requests.delete(id); reject(new Error(`App-server request timed out: ${method}`)); }, requestTimeoutMs);
         requests.set(id, { method, resolve, reject, timer: requestTimer });
         try { send({ id, method, params }); } catch (cause) { clearTimeout(requestTimer); requests.delete(id); reject(cause); }
@@ -273,12 +276,13 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
         if (supervisor.connected) supervisor.send({ type: 'abort', reason: failure.message }, () => {});
       }
       const cancel = () => {
+        if (input.signal?.reason?.code === 'EXECUTION_BUDGET_EXHAUSTED') { abort(input.signal.reason); return; }
         if (state.turnId && !state.completed && !failure) {
           void rpc('turn/interrupt', { threadId: state.threadId, turnId: state.turnId }).catch(() => {});
           interruptTimer = setTimeout(() => abort('App-server execution cancelled'), Math.min(1000, killGraceMs));
         } else abort('App-server execution cancelled');
       };
-      timer = setTimeout(() => abort(`App-server execution timed out after ${timeoutMs}ms`), timeoutMs);
+      timer = setTimeout(() => abort(new ExecutionBudgetExhausted('codex-turn')), Math.max(1, Date.parse(input.deadlineAt) - Date.now()));
       input.signal?.addEventListener('abort', cancel, { once: true });
       const event = value => {
         if (failure || !value.trim()) return;
@@ -372,6 +376,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
         supervisor.once('close', () => { guardianClosed = true; finish(); });
       });
       try {
+        budget.check('codex-start');
         await ready;
         await rpc('initialize', { clientInfo: { name: 'js-superagent', title: 'js-superagent', version: '0.1.0-alpha.0' }, capabilities: { experimentalApi: enableManagedJobs || enableAgentTools || !!input.policySnapshot, requestAttestation: false } });
         send({ method: 'initialized' });
@@ -412,7 +417,9 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
         if (failure) throw failure;
         if (input.signal?.aborted) throw new Error('App-server execution cancelled');
         if (coordinator) {
-          return parseAssessmentReport(raw, 'Codex');
+          const parsed = parseAssessmentReport(raw, 'Codex');
+          input[EXECUTION_COMPLETED]?.(); clearTimeout(timer);
+          return parsed;
         }
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object' || Object.keys(parsed).some(key => !['state', 'summary', 'artifacts', 'question', 'questionForTriggerId', 'decision', 'answers', 'acknowledgedInputIds'].includes(key)) ||
@@ -434,6 +441,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
         writeFileSync(join(dir, 'app-server-report.json'), JSON.stringify({ ...report, acknowledgedInputIds: parsed.acknowledgedInputIds, sessionId: state.threadId, turnId: state.turnId }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
         input.contextDelivered?.({ records: completeInitialCards.map(({ resource, id, version }) => ({ resource, id, version })) });
         for (const inputId of new Set(parsed.acknowledgedInputIds)) if (inputs.get(inputId)?.accepted) input.inputRead?.({ inputId, evidence: { type: 'model-final-ack', sessionId: state.threadId, turnId: state.turnId } });
+        input[EXECUTION_COMPLETED]?.(); clearTimeout(timer);
         return report;
       } catch (cause) { abort(cause); throw cause; }
       finally {
@@ -457,6 +465,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
           }catch{/* An unavailable history never converts a failure into safe recovery. */}
         }
       }
+      });
     },
   };
 }
