@@ -2,7 +2,7 @@
 
 ## Current status
 
-Version `0.15.0-alpha.23` is a source candidate. It corrects alpha.22's overstrict validation of unused metadata on Codex compaction notifications. It consumes only the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; native open-object extensions cannot invoke tools or replace the structured decision. Candidate preparation does not establish publication, deployment or restored notification delivery.
+Version `0.15.0-alpha.23` was published on 2026-11-29 through GitHub trusted publishing. It corrects alpha.22's overstrict validation of unused metadata on Codex compaction notifications. It consumes only the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; native open-object extensions cannot invoke tools or replace the structured decision. See the [publication record below](#0150-alpha23-publication). Publication does not automatically upgrade deployments or recover historical notification failures; real channel delivery remains separate acceptance work.
 
 Version `0.15.0-alpha.22` was published on 2026-11-29 through GitHub trusted publishing. Subsequent live acceptance found that its closed field list still rejected a valid completed notification containing `contentTokenCount: null`; the precise limitation is retained in its [publication record below](#0150-alpha22-publication). See [the Codex adapter](codex-driver.md#执行与恢复) for the corrected protocol contract. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
@@ -190,4 +190,29 @@ Subsequent live acceptance exposed a gap in alpha.22: a valid `item/started` com
 
 On 2026-11-29, focused compaction/coordinator/work-event tests passed **30/30** on Node 24; the **14/14** compaction tests also passed on minimum-supported Node **22.13.0**. Both runs had zero failures, cancellations and skips. The fixtures cover the actual native start/completion schemas, nullable and integer completion telemetry, ignored future metadata, unchanged structured-result selection, forbidden tools/requests, foreign scope, inspection-only failures and cancellation cleanup. No real model or channel was invoked by these checks.
 
-The core and SQLite suites each passed **154/154**; release metadata and public-documentation checks passed **5/5**. Release consistency, upstream provenance, declaration checks and clean-package smoke also passed. The previously recorded local full-suite/native-file-event limitations above remain historical evidence; this candidate's local verification did not repeat that full suite. Official PR and publishing preparation must still pass the unchanged full release checks before publication. Candidate tests do not establish restored live notification delivery.
+The core and SQLite suites each passed **154/154**; release metadata and public-documentation checks passed **5/5**. Release consistency, upstream provenance, declaration checks and clean-package smoke also passed. The previously recorded local full-suite/native-file-event limitations above remain historical evidence; this candidate's local verification did not repeat that full suite. The unchanged full PR and publishing checks subsequently passed, as recorded below. Candidate tests do not establish restored live notification delivery.
+
+## 0.15.0-alpha.23 publication
+
+Published 2026-11-29 through [attempt 1 of the trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46250171842/attempts/1) from clean source commit [`7385b640f7c6bb9d862b5d97b12d3a93b1678a87`](https://github.com/imjszhang/js-superagent/commit/7385b640f7c6bb9d862b5d97b12d3a93b1678a87). Both preparation and publication succeeded on that first attempt. At verification, `alpha` pointed to `0.15.0-alpha.23`; historical `latest` remained `0.14.0-alpha.0`.
+
+The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.15.0-alpha.23) retain the verified original [npm archive](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.23/js-superagent-0.15.0-alpha.23.tgz) and [preparation manifest](https://github.com/imjszhang/js-superagent/releases/download/v0.15.0-alpha.23/manifest.json). The manifest names the same source commit and `sourceDirty: false`; its `published: false` describes preparation, while the workflow and registry receipt establish publication. Later documentation commits do not replace this release source or artifacts.
+
+| Published artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.15.0-alpha.23` |
+| Archive SHA-256 | `4b5dc748f1dc464262676763b70f32bbc13d40b8b9676d04a32f181d38ccb5c1` |
+| Registry integrity | `sha512-G0KKUpMCUXliB+jV4f3OLHXKplIkTVfQfk20kExGATJNPzCi1M9Q+CZsRr+vn0eboy4QAbgiij2oj45gD4pwGQ==` |
+| Manifest SHA-256 | `b7d7a2fb7ed0eb46f0708c1ad3d1b3a23d5ddc9d80b3ebe5e94ccd2c3e2698fa` |
+
+The registry archive, publishing workflow artifact and final locally tested candidate were byte-identical. A fresh isolated registry consumer using Node 24.22.1 and npm 11.19.1 installed the exact version with lifecycle scripts disabled and verified its lockfile integrity. SDK loading and the version-1 public observer capability passed; opening missing state was rejected without initialization, and the CLI returned `0.15.0-alpha.23` without creating runtime state.
+
+`npm audit signatures --json --include-attestations` returned empty `invalid` and `missing` lists and verified the package's signed attestations. The verified SLSA payload matched the archive digest, repository, source commit, `.github/workflows/publish.yml`, `refs/heads/main` and workflow run `46250171842`, attempt 1. The original publishing job waited for registry availability and completed successfully; no second publication or workflow rerun was attempted.
+
+Validation scopes:
+
+- The official publishing workflow log records **1,840/1,840 Node tests**, with **0 failures, 0 cancellations and 0 skips**, plus **154/154 core tests**, **154/154 SQLite tests**, build/declaration checks, upstream provenance and clean-package checks on Node 24. The preceding [PR CI](https://github.com/imjszhang/js-superagent/actions/runs/46249384888) also passed the full release check and **44/44** minimum-Node storage/observer tests.
+- Local focused and minimum-version checks retain the separate **30/30** and **14/14** candidate-validation results above. These do not claim a new local full-suite run or real-model/channel acceptance.
+- The generic `js-superagent-skill` consumer passed **59/59** on Node 22.13.0 with the final SDK archive and `js-longrun@0.2.0-alpha.5`. An independent host application's suite passed **164/164** on Node 24. Both had zero failures, cancellations and skips and verified standard binding, exact archive/lock integrity and a single resolved SDK peer. The generic suite contains no host application's business code.
+
+This release corrects the observed completed-notification compatibility gap; it preserves the separate coordination-context freshness and retry policy. Publication and isolated consumer tests do not establish that a previously failed notification has recovered. Deployment, any authorized recovery attempt and real channel delivery require their own acceptance records.
