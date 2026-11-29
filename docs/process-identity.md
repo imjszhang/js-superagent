@@ -26,3 +26,5 @@ A cloned OS installation that also clones its OS machine identity cannot be dist
 ## Verification
 
 Deterministic tests cover rename, reboot, close boot times, wall-clock drift, foreign machines, PID namespaces, PID reuse, process-probe failure, unavailable machine evidence, malformed/future identities and legacy receipts. A machine-coordinator test serializes a lease, retains it across rename and reclaims it after a simulated reboot. A macOS integration test launches the actual wrapper with a serialized renamed prior-boot receipt, verifies its new child reaches ready, then confirms graceful exit before unloading. Launchd is simulated in that test; it does not reboot the machine or run a model.
+
+Native process-tree snapshots, guardian fallback and early cleanup are documented in [Supervised process cleanup](process-cleanup.md). They retain unknown ownership rather than turning an unavailable OS observation into evidence of exit.

@@ -347,22 +347,29 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
             input.registerProcess(supervisor.pid);
             supervisor.send({ type: 'start', executable, args: ['app-server', '--stdio', ...isolation.args], cwd, killGraceMs });
           }
-          if (message.type === 'child' && !failure) {
-            childTree = new PosixProcessTree(message.pid); input.registerProcess(message.pid);
-            supervisor.send({ type: 'ack-child' }); readyResolve();
+          if (message.type === 'tree' && childTree) childTree.importSnapshot(message.ownership);
+          if (message.type === 'child') {
+            childTree = new PosixProcessTree(message.pid, { snapshot: message.ownership });
+            if (!message.ownership || !childTree.rootBirth) throw new Error('Missing app-server process ownership');
+            input.registerProcess(message.pid);
+            if (!failure) { supervisor.send({ type: 'ack-child' }); readyResolve(); }
           }
           if (message.type === 'result') { outcome = message; if (!state.completed && !failure) abort(`App-server exited before completion: ${message.error ?? message.reason ?? message.code}`); }
         } catch (cause) { abort(cause); }
       });
+      let fallback;
       const closed = new Promise(resolve => {
+        let guardianClosed = false, fallbackDone = false;
+        const finish = () => { if (guardianClosed && (!fallback || fallbackDone)) resolve(); };
         supervisor.once('error', cause => abort(cause));
         supervisor.once('exit', () => {
           if (!outcome) {
             if (!failure) abort('App-server supervisor exited unexpectedly');
-            void childTree?.stop(killGraceMs).finally(() => { supervisor.stdout.destroy(); supervisor.stderr.destroy(); });
+            fallback = (async () => { await childTree?.stop(killGraceMs); supervisor.stdout.destroy(); supervisor.stderr.destroy(); })();
+            fallback.then(() => { fallbackDone = true; finish(); }, cause => { abort(cause); fallbackDone = true; finish(); });
           }
         });
-        supervisor.once('close', resolve);
+        supervisor.once('close', () => { guardianClosed = true; finish(); });
       });
       try {
         await ready;

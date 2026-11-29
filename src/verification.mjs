@@ -139,21 +139,35 @@ export async function runVerification({ projectRoot, workspace, profile, signal,
     });
     const done = new Promise(resolveDone => {
       child.on('error', error => { failure = `Cannot start verification supervisor (${error.code ?? 'spawn error'})`; });
-      child.on('close', (code, exitSignal) => resolveDone({ code, signal: exitSignal }));
+      let exiting, closedResult, fallbackDone = false;
+      const finish = () => { if (closedResult && (!exiting || fallbackDone)) resolveDone(closedResult); };
+      child.on('exit', (code, exitSignal) => {
+        if (!outcome) {
+          exiting = (async () => { clearInterval(scanner); if (tree) { cleanup = tree.stop(100); await cleanup; } child.stdout.destroy(); child.stderr.destroy(); })();
+          exiting.then(() => { fallbackDone = true; finish(); });
+        }
+      });
+      child.on('close', (code, exitSignal) => { closedResult = { code, signal: exitSignal }; finish(); });
     });
     child.on('message', message => {
       if (message.type === 'result') { outcome = message; return; }
+      if (message.type === 'tree' && tree) {
+        try { tree.importSnapshot(message.ownership); } catch (error) { failure = error.message; abortSupervisor(failure); }
+      }
       if (message.type === 'child') {
         if (!Number.isSafeInteger(message.pid) || message.pid <= 1) { failure = 'Invalid verifier process identity'; abortSupervisor(failure); return; }
-        tree = new PosixProcessTree(message.pid);
-        try { record.childPid = message.pid; save(persist, record); }
+        try {
+          tree = new PosixProcessTree(message.pid, { snapshot: message.ownership });
+          if (!message.ownership || !tree.rootBirth) throw new Error('Missing verifier process ownership');
+          record.childPid = message.pid; save(persist, record);
+        }
         catch (error) { persistenceError = error; abortSupervisor('verification persistence failed'); return; }
         if (child.connected) child.send({ type: 'ack-child' }, () => {});
       }
     });
     try { record.status = 'running'; record.pid = child.pid ?? null; save(persist, record); }
     catch (error) { persistenceError = error; abortSupervisor('verification persistence failed'); await done; throw error; }
-    scanner = setInterval(() => tree?.scan(), 100);
+    scanner = setInterval(() => { if (tree && !cleanup) void tree.scan(); }, 100);
     const setDeadline = deadline => {
       if (!Number.isSafeInteger(deadline) || deadline <= Date.now() || deadline > Date.now() + 2 * 60 * 60 * 1000 ||
           cancelled || timedOut || outcome || !child.connected) throw new Error('Verification deadline cannot be changed after its owner settled');

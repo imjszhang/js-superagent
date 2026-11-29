@@ -190,7 +190,7 @@ test('cancellation interrupts the native turn and kills owned detached tool desc
   await new Promise(resolve => setTimeout(resolve, 160));
   const tool = Number(readFileSync(join(f.projectRoot, 'tool.pid'), 'utf8'));
   f.controller.abort(); await rejection;
-  await until(() => !alive(tool));
+  assert.equal(alive(tool), false, 'cleanup must finish before run settles');
   assert.ok(f.guardians.every(pid => !alive(pid)));
 });
 
@@ -212,7 +212,7 @@ test('unexpected supervisor death still cleans the interactive server and its to
   await new Promise(resolve => setTimeout(resolve, 160));
   const tool = Number(readFileSync(join(f.projectRoot, 'tool.pid'), 'utf8'));
   process.kill(f.guardians[0], 'SIGKILL');
-  await rejection; await until(() => !alive(tool));
+  await rejection; assert.equal(alive(tool), false, 'guardian fallback must finish before rejection');
   assert.ok(f.guardians.every(pid => !alive(pid)));
 });
 

@@ -51,25 +51,32 @@ export function openSupervisedProcess({ label, executable, args, cwd, env, signa
         send({ type: 'start', executable, args, cwd, killGraceMs });
       } catch (error) { abort(error); }
     }
+    if (message.type === 'tree' && tree) {
+      try { tree.importSnapshot(message.ownership); } catch (error) { abort(error); }
+      return;
+    }
     if (message.type === 'child') {
       if (!Number.isSafeInteger(message.pid) || message.pid <= 1) { abort(new Error(`Invalid ${label} process identity`)); return; }
-      tree = new PosixProcessTree(message.pid);
       try {
+        tree = new PosixProcessTree(message.pid, { snapshot: message.ownership });
+        if (!message.ownership || !tree.rootBirth) throw new Error('Missing native process ownership');
         registerProcess(message.pid);
         if (!failure) { send({ type: 'ack-child' }); readyResolve(); }
       } catch (error) { abort(error); }
     }
   });
   const closed = new Promise(resolve => {
+    let guardianClosed = false, fallbackDone = false;
+    const finish = () => { if (guardianClosed && (!fallback || fallbackDone)) resolve(); };
     child.once('error', error => { failure ??= new Error(`${label} guardian failed: ${error.code ?? 'SPAWN'}`); readyReject(failure); });
     child.once('exit', () => {
       if (!outcome) {
         failure ??= new Error(`${label} guardian exited without cleanup acknowledgement`); readyReject(failure);
         fallback = (async () => { await tree?.stop(killGraceMs); child.stdout.destroy(); child.stderr.destroy(); })();
-        fallback.then(resolve, error => { failure ??= error; resolve(); });
+        fallback.then(() => { fallbackDone = true; finish(); }, error => { failure ??= error; fallbackDone = true; finish(); });
       }
     });
-    child.once('close', () => { if (!fallback) resolve(); });
+    child.once('close', () => { guardianClosed = true; finish(); });
   }).then(() => {
     clearTimeout(timer); currentSignal?.removeEventListener('abort', cancel); streams.forEach(finish => finish());
     readyReject(failure ?? new Error(`${label} process closed before ready`));
