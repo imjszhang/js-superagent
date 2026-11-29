@@ -51,6 +51,11 @@ if(mode==='late-result')await new Promise(resolve=>setTimeout(resolve,1700));
 send({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: final }] } });
 if (mode !== 'no-result') send({ type: 'result', subtype: 'success', is_error: false, result: '正在处理。' + final, duration_ms: 1 });
 if(mode==='slow-cleanup')await new Promise(resolve=>setTimeout(resolve,1700));
+if(['late-replacement','late-terminal'].includes(mode)) {
+  await new Promise(resolve=>setTimeout(resolve,1700));
+  if(mode==='late-replacement')send({type:'assistant',message:{role:'assistant',content:[{type:'text',text:JSON.stringify({version:2,state:'ready',summary:'Late replacement',artifacts:[]})}]}});
+  else send({type:'result',subtype:'success',is_error:false,result:'Second terminal'});
+}
 process.exit(0);
 `, { mode: 0o700 });
   return executable;
@@ -219,4 +224,14 @@ test('Cursor explicit routing returns the shared contract in ask mode and an emp
  assert.equal(result.kind,'accept');assert.equal(result.triggerId,'original-route');assert.equal(assessor.explicitRoutingVersion,1);
  const [call]=f.calls();assert.equal(call.cwd,join(stateDir(f.root),'assessment-context'));assert.ok(call.args.includes('ask'));assert.ok(!call.args.includes('--resume'));assert.ok(!existsSync(join(call.cwd,'out.txt')));
  assert.ok(f.pids.every(pid=>!alive(pid)));
+});
+
+
+test('Cursor freezes the timely result and refuses late assistant replacement or a second terminal during cleanup', async t => {
+  for (const mode of ['late-replacement', 'late-terminal']) {
+    const f = fixture(t, mode);
+    await assert.rejects(executeCursorTurn(f.options, { ...f.input, deadlineAt: new Date(Date.now() + 1500).toISOString() }),
+      mode === 'late-replacement' ? /assistant output after its result/ : /duplicate result event/);
+    assert.ok(f.pids.every(pid => !alive(pid)), 'A refused late event must still finish owned cleanup');
+  }
 });

@@ -109,7 +109,7 @@ async function executeCursorTurnBounded(value, input) {
   const readOnly = options.permission === 'read-only';
   const args = ['-p', '--output-format', 'stream-json', '--trust', '--sandbox', 'enabled', '--model', options.model, '--workspace', cwd,
     ...(readOnly ? ['--mode', 'ask'] : []), ...(input.session ? ['--resume', input.session.id] : [])];
-  let sessionId = input.session?.id ?? null, initialized = false, lastAssistant = '', terminal, stderrTail = '', successful = false;
+  let sessionId = input.session?.id ?? null, initialized = false, lastAssistant = '', terminal, completedText, stderrTail = '', successful = false;
   const observation = createCursorExecutionObserver({ driver: namespace, runId: input.runId, sessionId: () => sessionId, emit: input.observeExecutionState });
   const receive = (stream, line) => {
     appendFileSync(join(runDir, stream === 'stdout' ? 'cursor-events.jsonl' : 'cursor-stderr.log'), redact(line) + '\n', { mode: 0o600 });
@@ -127,12 +127,17 @@ async function executeCursorTurnBounded(value, input) {
     if (!initialized || event.session_id !== undefined && event.session_id !== sessionId) throw new Error('Cursor event belongs to another chat');
     if (role !== 'coordinator') observation.observe(event);
     if (event.type === 'assistant' && event.model_call_id === undefined) {
+      if (terminal) throw new Error('Cursor emitted assistant output after its result');
       const content = Array.isArray(event.message?.content) ? event.message.content : [];
       lastAssistant = content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
     }
     if (event.type === 'result') {
+      if (terminal) throw new Error('Cursor emitted a duplicate result event');
       terminal = event;
       if (terminal.subtype === 'success' && terminal.is_error === false && lastAssistant.trim()) {
+        // The receipt attests this exact output. Cleanup may finish after the
+        // deadline, but a later assistant cannot replace the completed report.
+        completedText = lastAssistant;
         input[EXECUTION_COMPLETED]?.(); transport.beginCleanup();
       }
     }
@@ -148,7 +153,7 @@ async function executeCursorTurnBounded(value, input) {
     if (!initialized || terminal?.subtype !== 'success' || terminal.is_error !== false) throw new Error('Cursor ended without a successful result event');
     if (!lastAssistant.trim()) throw new Error('Cursor ended without a final assistant message');
     successful = true;
-    return { text: redact(lastAssistant), sessionId, version: version.version };
+    return { text: redact(completedText), sessionId, version: version.version };
   } catch (error) {
     transport?.abort(error); try { await transport?.closed; } catch { /* Original failure retained after ownership cleanup. */ }
     const failure = new Error(redact(String(error.message ?? error)));
