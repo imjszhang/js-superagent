@@ -2,8 +2,7 @@
 
 ## Current status
 
-Version `0.17.0-alpha.0` is the phased-job-lifecycle candidate. It removes the old manager-age window and requires stopped-project replacement of obsolete settings; new execution/configuration uses schema 17. Source tests, registry publication, deployment and live acceptance are separate milestones. Publication and live acceptance have not yet been recorded for this candidate.
-
+Version `0.17.0-alpha.0` was published on 2026-11-30 (Asia/Shanghai) through GitHub trusted publishing; the registry archive, signature, provenance, clean consumer and GitHub release assets have been verified. See the [publication record below](#0170-alpha0-publication). It removes the old manager-age window and requires stopped-project replacement of obsolete settings; new execution/configuration uses schema 17. Publication does not update existing deployments or establish real model/channel delivery. Deployment, configuration/session replacement and live acceptance require their own records.
 
 Version `0.16.0-alpha.0` was published on 2026-11-29 through GitHub trusted publishing. It adds opt-in explicit request routing, dependency-scoped routing validation, verified process cleanup and shared execution deadlines. See the [publication record below](#0160-alpha0-publication). Explicit routing requires a version-1 capable assessor and advances existing state to schema 16 through public configuration; merely installing this package or remaining in legacy mode does not opt in. Once schema 16 has been adopted, an older SDK must not open that state for writing. Consumer schedules and business queues remain outside this SDK. Candidate validation, publication and deployed acceptance remain separate evidence scopes.
 
@@ -244,3 +243,29 @@ Validation scopes:
 - Local native-directory-event limitations, earlier CI failures, the corrected preview-registration race and bounded nested-child diagnostics remain in [routing/lifecycle validation](routing-lifecycle-validation.md). Runtime files run serially to isolate OS fixtures; no per-test timeout or assertion was relaxed. The complete successful release run does not rewrite the earlier failed observations.
 
 Opting in still requires a public revisioned configuration change and capable assessor, and advances state to schema 16. Installation does not opt in or upgrade existing deployments. Consumer queues, task cadence and real model/channel/business acceptance remain independent; publication does not retry historical work or establish live delivery.
+
+## 0.17.0-alpha.0 publication
+
+Published on 2026-11-30 (Asia/Shanghai; 2026-11-29 UTC) through [attempt 1 of the trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46288177760/attempts/1) from clean source commit [`d93cde3bc749fcaecfc8a5031fe8717985fb42b7`](https://github.com/imjszhang/js-superagent/commit/d93cde3bc749fcaecfc8a5031fe8717985fb42b7), merged by [PR #35](https://github.com/imjszhang/js-superagent/pull/35). Preparation and publication succeeded; [main CI](https://github.com/imjszhang/js-superagent/actions/runs/46288148848) passed at the same source.
+
+The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.17.0-alpha.0) retain the original [workflow archive](https://github.com/imjszhang/js-superagent/releases/download/v0.17.0-alpha.0/js-superagent-0.17.0-alpha.0.tgz) and [manifest](https://github.com/imjszhang/js-superagent/releases/download/v0.17.0-alpha.0/manifest.json). Both downloaded assets were checked byte-for-byte against the verified workflow artifact. Annotated tag object `45df2df5336c42972a84ca5925a2efa6c22c2ea6` resolves to the exact source above. This later documentation update does not move the tag or replace the released artifacts.
+
+| Artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.17.0-alpha.0` |
+| Archive SHA-256 | `54b88df1020a50ef7caab4aeda9221af2c679543821870f5639208959761658f` |
+| Registry integrity | `sha512-EqilfuDUXwgqrfuBSXuSMcUS62GnOL0ukn5iFqSHWzjAFJdjVnzV+/NbLTVAZtJM36lUSr+yeqN4d25qQdkoqQ==` |
+| Manifest SHA-256 | `6d73b3308df959020ad93635ce6928e2e1cdab1bbf7ef6e394ba87801c892ed0` |
+
+The final tested candidate, publishing workflow artifact and registry archive were byte-identical. The preparation manifest identifies this exact source with `sourceDirty: false`; its `published: false` field describes preparation, while the completed workflow and registry establish publication. At verification, `alpha` pointed to this version and historical `latest` remained `0.14.0-alpha.0`.
+
+A clean registry consumer on Node 24.22.1 and npm 11.19.1 installed the exact version with lifecycle scripts disabled, checked lockfile integrity, loaded the SDK/CLI and verified the public observer capability. Opening missing state was rejected without creating runtime state. Registry signature and signed SLSA provenance verification passed with no invalid or missing signatures. The verified provenance binds this archive digest, source commit, repository, `.github/workflows/publish.yml`, `refs/heads/main` and workflow attempt 1; its payload SHA-256 is `71331ff54cbe5c3ed3f48bae6006195b00dda9600bdba5d99d8b4565c85a8090`.
+
+Validation scopes remain separate:
+
+- [PR CI](https://github.com/imjszhang/js-superagent/actions/runs/46286765540) records **1,973/1,973 Node tests**, **154/154 core**, **154/154 SQLite** and **160/160 minimum-supported Node 22.13 contracts**, with no failures or skips. Main CI and the publishing workflow both completed successfully at the released source.
+- The separate local minimum-Node run passed **325/325 targeted tests** with no failures, cancellations or skips. This selection is distinct from the 160-contract CI job and is not a full runtime run on Node 22.
+- Managed-job/lifecycle tests passed **57/57**, including 15 new phase, permission and diagnostic cases; the execution-budget group passed **26/26**. DSH bridge/handoff failures, preserved cleanup ownership, schema 17 and exact consumer checks are detailed in [phased-job validation](phased-jobs-validation.md).
+- The earlier macOS directory-event limitation remains a recorded host observation. The same original real-event tests passed in PR CI; no mock, assertion relaxation or reconciliation change was used to conceal the local failures.
+
+This release replaces the independent managed-tool invocation window with admitted-run execution scopes, per-command/child bounds, assignment background settlement and explicit preview leases. There is no legacy budget execution mode. Old `maxDurationMs` settings require stopped, revision-checked replacement; schema 17 prevents older writers from treating the new state as compatible. DSH bridge v2 sessions and v2 active handoff leases have explicit upgrade boundaries; historical evidence is retained without automatic replay. Publication does not upgrade hosts, change consumer business cadence, recover historical failures or establish real model/channel delivery.
