@@ -4,7 +4,7 @@
 
 支持通过注册表接入 Codex、DSH 和 Cursor 等执行端。状态保存在项目独立的 SQLite 数据库中；初始化不会自动启动执行或后台服务。
 
-当前源码候选为 **0.15.0-alpha.23**，修正 Codex 协调者对历史压缩通知扩展字段的过严校验。已发布的 `0.15.0-alpha.22` 在后续真实验收中仍会拒绝包含合法 `contentTokenCount: null` 的完成通知；本候选按原生开放对象协议处理未使用的元数据，保留工具拒绝、当前会话检查和结构化决定边界，见 [Codex 适配器](docs/codex-driver.md#执行与恢复)及[发布状态与历史记录](docs/releasing.md)。候选验证不表示已发布、已部署或通知已恢复；发布也不会自动改变业务队列的处理间隔。
+当前版本 **0.15.0-alpha.23** 已于 2026-11-29 通过 GitHub 受信流程发布到 npm `alpha` 渠道，修正 Codex 协调者对历史压缩通知扩展字段的过严校验。此前 `0.15.0-alpha.22` 在真实验收中拒绝合法的 `contentTokenCount: null` 完成通知；本版本按原生开放对象协议忽略未使用的元数据，保留工具拒绝、当前会话检查和结构化决定边界，见 [Codex 适配器](docs/codex-driver.md#执行与恢复)及[正式发布记录](docs/releasing.md#0150-alpha23-publication)。发布不会自动升级已有项目、恢复历史失败通知或改变业务队列处理间隔，实际部署和渠道送达仍需单独验收。
 
 此前提供的[只读项目观察接口](docs/project-observer.md)仍可复用已有状态连接，无需初始化执行运行时。文件事件用于加快观察，宿主仍须安排周期核对，并在项目状态或身份改变时关闭失效连接，见[状态变化提示](docs/state-watch.md)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。
 
