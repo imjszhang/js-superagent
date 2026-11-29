@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { createHarnessRegistry } from '../harness/registry.mjs';
 import { DEFAULT_DRIVER } from '../harness/builtin.mjs';
-import { runtimeOwner, registerChildOwner, inspectRuntimeOwner, isCurrentRuntimeOwner } from '../runtime-owner.mjs';
+import { runtimeOwner, registerChildOwner, inspectRuntimeOwner, isCurrentRuntimeOwner, sameRuntimeOwner } from '../runtime-owner.mjs';
 import { relative, isAbsolute } from 'node:path';
 import { normalizeVerificationProfile, runVerification, captureVerificationTree } from '../verification.mjs';
 import { validateWorkspace, inspectWorkspace } from '../workspaces.mjs';
@@ -117,6 +117,25 @@ export function createManagedJobs(options, shared) {
   function continueChild(state) {
     state.executionBudget.resume();
     armDeadline(state);
+  }
+  async function awaitCommandRegistration(state) {
+    // Listening can precede the guardian's asynchronous PID/birth registration.
+    // Wait for its durable receipt, or the existing owner/deadline to stop us.
+    const signals = [signal, state.controller.signal].filter(Boolean);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = error => {
+        if (settled) return;
+        settled = true;
+        for (const item of signals) item.removeEventListener('abort', aborted);
+        if (error) reject(error); else resolve();
+      };
+      const aborted = () => finish(new Error(state.reason === 'timed-out'
+        ? 'Preview command budget is exhausted' : 'Preview command stopped before process ownership registration'));
+      for (const item of signals) item.addEventListener('abort', aborted, { once: true });
+      state.commandRegistration.then(() => finish());
+      if (signals.some(item => item.aborted)) aborted();
+    });
   }
   async function runChildTurns(state) {
     const { record, profile, controller, launchParent } = state;
@@ -247,7 +266,9 @@ export function createManagedJobs(options, shared) {
         scope: { instruction: scope.instruction, paths: childPaths }, status: 'pending', createdAt: now(),
         deadlineAt: new Date(Math.min(deadline, Date.now() + profile.timeoutMs)).toISOString(), owner: runtimeOwner(), guardians: [] };
       save(record); local.add(id);
-      const state = { controller, record, children: null, done: undefined, reason: undefined, profile, launchParent, childText, pending: [] };
+      let settleCommandRegistration;
+      const commandRegistration = profile.kind === 'command' ? new Promise(resolve => { settleCommandRegistration = resolve; }) : null;
+      const state = { controller, record, children: null, done: undefined, reason: undefined, profile, launchParent, childText, pending: [], commandRegistration, settleCommandRegistration };
       ledger.active.set(id, state);
       if (profile.kind === 'agent') {
         state.executionBudget = createExecutionBudget({ deadlineAt: record.deadlineAt, signal: controller.signal });
@@ -270,6 +291,7 @@ export function createManagedJobs(options, shared) {
                 record.execution = value;
                 for (const pid of [value.pid, value.childPid].filter(Number.isSafeInteger)) registerChildOwner(record.guardians,pid);
                 save(record);
+                if (Number.isSafeInteger(value.childPid)) state.settleCommandRegistration();
               } });
             return complete(record, state.reason ?? (result.status === 'passed' ? 'completed' : result.status), { result });
           }
@@ -278,7 +300,7 @@ export function createManagedJobs(options, shared) {
           if (record.kind === 'agent') return childFailed(state, error);
           return complete(record, state.reason ?? (controller.signal.aborted ? 'cancelled' : 'failed'), { error: String(error.message ?? error).slice(0, 2000) });
         }
-      }).finally(() => { clearTimeout(state.timer); clearTimeout(state.previewTimer); ledger.active.delete(id); });
+      }).finally(() => { state.settleCommandRegistration?.(); clearTimeout(state.timer); clearTimeout(state.previewTimer); ledger.active.delete(id); });
       // Durable state remains authoritative even if a caller chooses not to await this handle.
       state.done.catch(() => {});
       return { id, done: state.done };
@@ -378,10 +400,22 @@ export function createManagedJobs(options, shared) {
       if (!state || record.kind !== 'command' || !profile?.preview || !ACTIVE.has(record.status)) throw new Error('Preview requires a running command with a trusted preview profile');
       const ttl = previewTtl(ttlMs ?? Math.min(profile.preview.ttlMs, ledger.limits.maxDurationMs));
       if (ttl > ledger.limits.maxDurationMs) throw new Error('Preview TTL exceeds the configured duration limit');
-      const checked = await verifyOwnedPreview({ url: profile.preview.url, commandPid: record.execution?.childPid, signal: state.controller.signal });
-      if (closed || signal?.aborted || state.controller.signal.aborted || !ledger.active.has(id) || !ACTIVE.has(state.record.status)) throw new Error('Preview command ended during verification');
-      synchronous(assertActive);
-      if (!state.executionControl || Date.parse(state.record.deadlineAt) <= Date.now()) throw new Error('Preview command budget is exhausted');
+      await awaitCommandRegistration(state);
+      const current = () => {
+        synchronous(assertActive);
+        const value = get(id);
+        if (closed || signal?.aborted || state.controller.signal.aborted || ledger.active.get(id) !== state ||
+            value.token !== state.record.token || !ACTIVE.has(value.status)) throw new Error('Preview command ended during verification');
+        if (!state.executionControl || Date.parse(value.deadlineAt) <= Date.now()) throw new Error('Preview command budget is exhausted');
+        return value;
+      };
+      const registered = current(), commandPid = registered.execution?.childPid;
+      const owner = registered.guardians.findLast(value => value.pid === commandPid);
+      if (inspectRuntimeOwner(owner) !== 'alive') throw new Error('Preview command has no verifiable process owner');
+      const checked = await verifyOwnedPreview({ url: profile.preview.url, commandPid, signal: state.controller.signal });
+      const after = current();
+      if (after.execution?.childPid !== commandPid || !sameRuntimeOwner(owner, after.guardians.findLast(value => value.pid === commandPid)) ||
+          inspectRuntimeOwner(owner) !== 'alive') throw new Error('Preview process ownership changed during verification');
       const expiresAt = new Date(Date.now() + ttl).toISOString();
       state.executionControl.setDeadline(Date.parse(expiresAt));
       clearTimeout(state.timer); state.record.deadlineAt = expiresAt;
