@@ -30,3 +30,7 @@ A local macOS/Node 24.22.1 fixture ran a 100 ms Node command through the shared 
 | 4000 ms | 4233, 4239, 4238 | 184, 182, 183 | 4238 → 183 ms |
 
 With only three observations, nearest-rank p95 equals the largest sample (1241 → 187 ms and 4239 → 184 ms). These measurements demonstrate removal of the fixed tail wait on this fixture; they do not measure model startup or end-to-end service latency. Deterministic tests establish the contract; CI does not impose these local millisecond thresholds.
+
+### Commands that become ready before registration
+
+A listener can become reachable before asynchronous process registration completes. Managed `preview()` waits for the command's durable ownership receipt before inspecting its listener. This wait consumes the original execution budget and rejects cancellation, ended work or changed authority; it never grants a preview lease merely because HTTP responded. The manager reloads the current job and verifies the same persisted process identity before and after listener inspection. Early command exit and failed registration release the wait into rejection rather than leaving a pending promise.
