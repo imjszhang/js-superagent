@@ -113,6 +113,8 @@ node bin/js-superagent.mjs --project /absolute/path/to/project github webhook-st
 
 ## SDK
 
+仅持续查询已部署项目时使用 `openProjectObserver({ projectRoot })`，复用只读连接并保留宿主的周期核对；它不初始化、恢复或启动任务，见[只读观察合同](docs/project-observer.md)与[状态变化提示](docs/state-watch.md)。
+
 包安装后可以这样执行真实任务，沿用本机 Codex 登录，不复制凭据：
 
 ```js

@@ -26,7 +26,9 @@ import { managementRevision, normalizeManagementIntent, managementCommand } from
 import { assessmentFailure } from './runtime/assessment.mjs';
 import { AssessmentContextChanged, isAssessmentContextChanged, CONTEXT_REFRESH_EXHAUSTED, refreshState, resetRefreshCycle, recordContextRefresh } from './runtime/assessment-refresh.mjs';
 import { assessmentStatus, assessmentFailureMessage, isMaterialBindingDenied, assessmentTicketReceiptProof, verifyAssessmentTicketReceipt } from './runtime/assessment-status.mjs';
-import { normalizeHostReference, normalizeCancellation, publishHostFacts as persistHostFacts, hostFactRows } from './runtime/host-facts.mjs';
+import { normalizeHostReference, normalizeCancellation, publishHostFacts as persistHostFacts, hostFactRows, bindHostFactsInput } from './runtime/host-facts.mjs';
+import { ticketState, initialDomainId } from './runtime/ticket-observation.mjs';
+export { openProjectObserver, projectObserverCapabilities } from './runtime/project-observer.mjs';
 import { createCoordinationReader } from './runtime/coordination-context.mjs';
 import { feedbackDisposition } from './runtime/feedback.mjs';
 import { projectStateDirectory } from './state-paths.mjs';
@@ -1328,11 +1330,7 @@ export class ProjectRuntime {
   }
   #hostReference(meta) { return structuredClone(meta.hostReference ?? null); }
   #initialDomainId(meta) {
-    if(meta.initialDomainId && this.#store.getMeta(`public:${meta.initialDomainId}`)===meta.id && this.#store.tickets.get(meta.initialDomainId))return meta.initialDomainId;
-    const domains=this.#store.listMeta('public:').filter(row=>row.value===meta.id)
-      .map(row=>this.#store.tickets.get(row.key.slice('public:'.length))).filter(Boolean)
-      .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
-    return domains.length && domains[0].createdAt===meta.createdAt && (!domains[1] || domains[0].createdAt!==domains[1].createdAt) ? domains[0].id : null;
+    return initialDomainId(this.#store, meta);
   }
   #cancellation(meta, domain) {
     const value=meta.cancellation;
@@ -1341,13 +1339,7 @@ export class ProjectRuntime {
   hostFactsCapabilities() { return {version:1}; }
   publishHostFacts(input) {
     const store=this.#db();
-    const validate=()=>{
-      if(input?.scope!=='ticket')return;
-      const meta=this.#meta(input.ticketId),domain=store.tickets.get(input.domainId);
-      if(!domain || store.getMeta(`public:${domain.id}`)!==meta.id)throw Object.assign(new Error('Host facts domain is not bound to this public ticket'),{code:'HOST_DOMAIN_CHANGED'});
-      if(input.assignmentId===undefined && domain.assignments.length===1)input={...input,assignmentId:domain.assignments[0].id};
-      if(!domain.assignments.some(row=>row.id===input.assignmentId))throw Object.assign(new Error('Host facts require a proven assignment identity'),{code:'HOST_DOMAIN_CHANGED'});
-    };
+    const validate=()=>{ input=bindHostFactsInput(store,input); };
     validate();
     const preview=persistHostFacts(store,input,{projectId:this.projectId,commit:false});
     if(preview.status!=='stored')return preview;
@@ -3483,16 +3475,7 @@ export class ProjectRuntime {
         binding.lastObservedState === 'open' && !binding.lastObservedMerged && !binding.blockedReason);
   }
   #view(meta) {
-    const domain = this.#store.tickets.get(meta.domainId);
-    if (!domain) throw new Error(`Missing domain ticket: ${meta.domainId}`);
-    const execution = this.#executions().find(row => row.value.publicId === meta.id)?.value;
-    const active = !!execution;
-    const report = latestAssignment(domain)?.report;
-    const cancelRequested = domain.ended?.by === 'human';
-    const queued = this.#effects.pending('delivery', domain.id) || this.#effects.pending('launch', latestAssignment(domain)?.id);
-    const status = active ? 'running' : cancelRequested ? 'cancelled' : meta.interrupted ? 'interrupted' : domain.ended ? 'completed'
-      : report?.state === 'failed' || report?.state === 'blocked' ? 'failed' : queued ? 'queued'
-      : domain.attention || report?.state === 'waiting' ? 'waiting' : report?.state === 'ready' ? 'completed' : 'queued';
+    const { domain, execution, active, cancelRequested, status } = ticketState(this.#store, meta);
     return { id: meta.id, projectId: meta.projectId, text: meta.text, scope: domain.mandate.scope, status, awaitingReview: this.#awaitingReview(meta, domain),
       pullRequests: this.#pullRequests(meta.id),
       createdAt: meta.createdAt, updatedAt: meta.updatedAt, runId: meta.runId, cancelRequested,
@@ -3523,7 +3506,7 @@ export class ProjectRuntime {
       materialObservations: structuredClone(meta.materialObservations ?? []), materialFreshness: structuredClone(meta.materialFreshness ?? null),
       workspace: structuredClone(meta.workspace ?? null), workspacePreparation: structuredClone(meta.workspacePreparation ?? null),
       workspaceHistory: structuredClone((meta.sessionHistory ?? []).filter(item => item.kind === 'material-preparation').map(({ id: preparationId, workspace }) => ({ preparationId, workspace }))),
-      policyStatus:meta.policyStatus?{...meta.policyStatus,desiredRevision:new PromptRegistry(this.#store).current().revision}:null,
+      policyStatus:meta.policyStatus?{...meta.policyStatus,desiredRevision:new PromptRegistry(this.#store,{initialize:false}).current().revision}:null,
       reviewActions: this.reviewActionStatus(id),
       uiEvidence:this.uiEvidenceStatus(id),
       cancellation: this.#cancellation(meta,domain),

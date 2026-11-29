@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0-alpha.21 — 2026-11-29
+
+- Expose a public existing-state project observer with read-only SQLite sessions, coherent ticket snapshots, batched host-reference lookup and host-fact previews. Observations never initialize, migrate, recover or start execution.
+- Pin project, instance and database identity, validate before and after reads, and fail closed on missing or replaced state. Native file events remain advisory; consumers own their periodic reconciliation policy.
+- Share ticket status and host-fact binding validation with the writer runtime, and remove implicit prompt initialization from detailed reads. Preserve existing execution and notification semantics.
+- Cover cross-process commits without file hints, identity replacement, snapshot consistency, ambiguous references, unchanged facts and public types using isolated synthetic projects.
+
 ## 0.15.0-alpha.20 — 2026-11-29
 
 - Give Codex app-server session start/resume a separate validated 120-second startup timeout; preserve the 30-second ordinary RPC timeout and the total execution cap.
