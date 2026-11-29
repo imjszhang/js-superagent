@@ -683,6 +683,47 @@ export declare class ProjectRuntime {
 }
 export declare function createProjectAgent(options: ProjectOptions): ProjectRuntime;
 
+export interface ProjectObservationIdentity { projectRoot:string;projectId:string;instanceId:string;stateId:string }
+export interface ObservedTicketReference {
+  id:string;domainId:string;assignmentId:string|null;hostReference:HostReference|null;
+  hostReferenceDomainId:string|null;hostReferenceAssignmentId:string|null;
+}
+export interface TicketObservation extends ObservedTicketReference {
+  status:TicketStatus;attentionId:string|null;report:DomainTicket['assignments'][number]['report']|null;
+  initialDomainId:string|null;initialAssignmentId:string|null;
+  workspace:Workspace|null;materialBinding:MaterialBinding|null;workspacePreparation:WorkspacePreparation|null;
+  workspaceHistory:Array<{preparationId:string;workspace:Workspace}>;
+  materialObservations:MaterialObservation[];materialFreshness:MaterialFreshness|null;
+  answers:AttentionAnswerRecord[];attentionSnapshots:AttentionSnapshot[];
+}
+export interface NotificationConfiguration {
+  feishu:{enabled:boolean;operatorConfigured:boolean};
+  coordinator:{assessorConfigured:boolean;workflowMode:'candidates'|'continuous'};
+}
+/** Existing-state reader. Never initializes, migrates, recovers or executes work. */
+export interface ProjectObserver {
+  readonly projectRoot:string;readonly projectId:string;readonly identity:Readonly<ProjectObservationIdentity>;
+  capabilities():{version:1};
+  /** Also checked by every query. Missing/replaced state invalidates the session with WATCH_REOPEN_REQUIRED. */
+  assertCurrent():ProjectObservationIdentity;
+  readTicket(id:string):TicketObservation;
+  findTicketsByHostReferences(references:HostReference[]):Array<{reference:HostReference;matches:ObservedTicketReference[]}>;
+  hostFactsCapabilities():{version:1};
+  materialCapabilities():ReturnType<ProjectRuntime['materialCapabilities']>;
+  listHostFacts(filters?:{scope?:'project'|'ticket';producer?:string;ticketId?:string}):HostFactRecord[];
+  /** Advisory preflight only; a writer must validate again in its transaction. */
+  previewHostFacts(input:HostFactsInput):{status:'would-store'}|{status:'unchanged'|'stale';record:HostFactRecord};
+  readNotificationConfiguration():NotificationConfiguration;
+  listJobs(id:string):ManagedJobRecord[];
+  inspectWorkspace(id:string):WorkspaceReview;
+  /** Advisory hints only. Consumers retain startup and periodic reconciliation. */
+  watchChanges(listener:()=>void|Promise<void>,options?:{onError?:(error:unknown)=>void}):()=>void;
+  /** Idempotent. Cancel/drain consumer callbacks before closing; later queries throw OBSERVER_CLOSED. */
+  close():void;
+}
+export declare function projectObserverCapabilities():{version:1};
+export declare function openProjectObserver(options:{projectRoot:string}):ProjectObserver;
+
 export interface CodexDriverOptions {
   contextLimits?: ContextLimits;
   prompt?: string;

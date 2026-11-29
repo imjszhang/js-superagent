@@ -26,6 +26,17 @@ export function normalizeHostReference(value) {
   return Object.fromEntries(['producer', 'taskId', 'runId', 'kind'].map(key => [key, identifier(value[key], key)]));
 }
 
+/** Validate the public ticket/domain/assignment binding without writing or claiming authority. */
+export function bindHostFactsInput(store, input) {
+  if (input?.scope !== 'ticket') return input;
+  const meta = store.getMeta(`ticket:${input.ticketId}`), domain = store.tickets.get(input.domainId);
+  if (!meta) throw new Error(`Unknown ticket: ${input.ticketId}`);
+  if (!domain || store.getMeta(`public:${domain.id}`) !== meta.id) fail('HOST_DOMAIN_CHANGED', 'Host facts domain is not bound to this public ticket');
+  if (input.assignmentId === undefined && domain.assignments.length === 1) input = { ...input, assignmentId: domain.assignments[0].id };
+  if (!domain.assignments.some(row => row.id === input.assignmentId)) fail('HOST_DOMAIN_CHANGED', 'Host facts require a proven assignment identity');
+  return input;
+}
+
 export function normalizeCancellation(value = {}) {
   if (!object(value) || Object.keys(value).some(key => !['source', 'reason', 'expectedDomainId', 'expectedAssignmentId', 'reference'].includes(key))) fail('HOST_FACTS_INVALID', 'Invalid cancellation provenance');
   const source = identifier(value.source ?? 'local', 'cancellation source');

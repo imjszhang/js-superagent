@@ -2,6 +2,8 @@
 
 ## Current status
 
+Version `0.15.0-alpha.21` is the next release candidate. It adds the [existing-state observer](project-observer.md); publication and consumer deployment must be verified separately.
+
 Version `0.15.0-alpha.20` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. Its separate startup timeout for Codex `thread/start` and `thread/resume` requests and its scheduling changes are described in [the changelog](../CHANGELOG.md) and [scheduling validation](scheduling-validation.md). The [publication record below](#0150-alpha20-publication) identifies the source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
 The first standalone release is `0.14.0-alpha.0`, intended for the `alpha` dist-tag. It is not a stable 1.0 release. The original implementation's version is retained rather than resetting history. The project is MIT-licensed; bundled upstream MIT notices must remain in every package.

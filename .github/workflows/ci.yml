@@ -35,4 +35,4 @@ jobs:
       - run: npm run build
       # Node 22's SQLite TEXT decoding differs around embedded NUL characters.
       # Keep the advertised minimum version covered alongside the full Node 24 run.
-      - run: node --import ./test/helpers/state-home.mjs --test --test-concurrency=1 test/storage.test.mjs test/store-queries.test.mjs test/effects.test.mjs
+      - run: node --import ./test/helpers/state-home.mjs --test --test-concurrency=1 test/storage.test.mjs test/store-queries.test.mjs test/effects.test.mjs test/project-observer.test.mjs
