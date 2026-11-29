@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, realpathSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDshPreviewProducer, nativePreviewProfiles, nativePreviewLaunch } from '../src/drivers/dsh-native-preview.mjs';
@@ -71,4 +71,21 @@ test('DSH transport really transfers its timer, not only the saved deadline',asy
   let ended=false;transport.closed.finally(()=>{ended=true;}).catch(()=>{});await wait(10);assert.equal(ended,false);
   transport.abort(new Error('test cleanup'));
   await assert.rejects(transport.closed,/test cleanup/);
+});
+
+
+test('preview guardian crash waits for detached TERM-resistant descendants before settling', {timeout:10000}, async t => {
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'js-preview-crash-'))), pidFile=join(root,'tool.pid');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const code=`const {spawn}=require('node:child_process'); const tool=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},100)"],{detached:true,stdio:'ignore'});require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(tool.pid));setInterval(()=>{},100);`;
+  const [profile]=nativePreviewProfiles([{id:'crash',version:'1',command:process.execPath,args:['-e',code],environment:'host',allowHostExecution:true,preview:{url:'http://127.0.0.1:1234/',ttlMs:5000}}]);
+  const jobs=registry(),producer=createDshPreviewProducer(jobs,{sessionId:'session',killGraceMs:60,registerOwner:async()=>{},publish:async value=>value});
+  t.after(()=>producer.close());
+  const owner=await producer.start(nativePreviewLaunch(profile,root),{callId:'crash'});
+  for(let i=0;i<100&&!existsSync(pidFile);i++)await wait(10);
+  assert.ok(existsSync(pidFile)); const tool=Number(readFileSync(pidFile,'utf8'));
+  // Allow a periodic ownership snapshot to cross IPC before crashing guardian.
+  await wait(250); process.kill(owner.guardianPid,'SIGKILL');
+  await jobs.settled(); assert.equal(jobs.get('bash-preview','session').status,'failed');
+  for(const pid of [owner.guardianPid,owner.commandPid,tool]) assert.throws(()=>process.kill(pid,0),{code:'ESRCH'},'job settlement must wait for cleanup');
 });

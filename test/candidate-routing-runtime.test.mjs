@@ -15,7 +15,7 @@ const unavailable = () => ({ kind: 'unavailable', reason: 'No eligible existing 
 const attach = ticketId => ({ kind: 'attach', ticketId, note: 'This is the same explicitly referenced parser task.', reason: 'Continue the referenced authorized work.', rules: [] });
 const accept = () => ({ kind: 'accept', title: 'Parser implementation', scope: 'Implement the requested parser change.', reason: 'The remaining input explicitly requests implementation.', rules: [] });
 
-function fixture(t, { assess } = {}) {
+function fixture(t, { assess, routeExplicit } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'candidate-routing-runtime-'));
   writeFileSync(join(root, 'parser.txt'), 'original parser fixture');
   const comments = new Map(issues.map(number => [number, []])), runtimes = new Set(), runs = [], assessments = [];
@@ -41,7 +41,7 @@ function fixture(t, { assess } = {}) {
         input.checkpoint(input.session ?? { driver: 'fixture', id: `native-${input.ticket.id}` });
         return { version: 2, state: 'waiting', summary: 'The existing task is ready for its next input.', attention: null, artifacts: [] };
       } },
-      assessor: { async assess(input) { assessments.push(structuredClone(input.candidate)); return assessor(input, runtime); } },
+      assessor: { ...(routeExplicit?{explicitRoutingVersion:1,routeExplicit}:{}), async assess(input) { assessments.push(structuredClone(input.candidate)); return assessor(input, runtime); } },
     }).init();
     runtimes.add(runtime); return runtime;
   };
@@ -53,7 +53,7 @@ function fixture(t, { assess } = {}) {
     actor, text: `/js-superagent ${text}`, createdAt: new Date(Date.now() + sequence).toISOString(), ...extra });
   return { root, runs, assessments, comments, state, event, get runtime() { return runtime; }, get posts() { return posts; },
     setAssessor(value) { assessor = value; },
-    enable() { runtime.configureCoordinator({ assessor: { driver: 'fixture-assessor' } }, { expectedRevision: runtime.coordinatorStatus().settings.revision }); },
+    enable() { runtime.configureCoordinator({ assessor: { driver: 'fixture-assessor' }, ...(routeExplicit?{routingMode:'explicit'}:{}) }, { expectedRevision: runtime.coordinatorStatus().settings.revision }); },
     async first() {
       const received = runtime.receiveGitHubEvent(event('Implement the parser fix [ROOT]', { issueNumber: 1 }));
       await runtime.runNext(); assert.ok(received.ticketId); assert.equal(runtime.get(received.ticketId).status, 'waiting'); return runtime.get(received.ticketId);
@@ -218,4 +218,22 @@ test('a comment superseded during batched assessment does not consume the other 
   assert.equal(f.answers().some(message => message.text.includes('[OLD]')), false);
   assert.equal(f.answers().filter(message => message.text.includes('[GOOD]')).length, 1);
   assert.equal(f.runs.length, 0); assert.equal(f.runtime.list().length, 0);
+});
+
+const routed=(input,kind,extra={})=>({kind,triggerId:input.intent.triggerIds[0],ticketId:null,title:kind==='accept'?'Original explicit work':null,reason:'Original explicit request',read:null,...extra});
+test('explicit source routing attaches a cross-discussion input with its original session and workspace',async t=>{
+ let target;const f=fixture(t,{routeExplicit:async input=>{input.readContext({resource:'tickets',recordId:target});return routed(input,'attach',{ticketId:target});}});
+ const old=await f.first();target=old.id;const session=f.runtime.getSession(target),workspace=f.runtime.getWorkspace(target);f.enable();
+ const event=f.event('Continue #1 with this explicit clarification',{issueNumber:2});f.runtime.receiveGitHubEvent(event);await f.runtime.runNext();
+ assert.equal(f.runtime.list().length,1);assert.equal(f.assessments.length,0);assert.deepEqual(f.runtime.getSession(target),session);assert.equal(f.runtime.getWorkspace(target).path,workspace.path);assert.ok(f.runtime.getDomainTicket(target).inputs.some(item=>item.triggerId===event.id));
+});
+test('explicit source ignore consumes the selected non-first input and reassesses remaining original members',async t=>{
+ const calls=[];const f=fixture(t,{routeExplicit:async input=>{calls.push(input.intent);const ignored=input.intent.triggers.find(item=>item.text.includes('[IGNORE]'));return ignored?routed(input,'ignore',{triggerId:ignored.id}):routed(input,'accept');}});f.enable();
+ const first=f.event('Implement requested feature [WORK]'),second=f.event('No action needed [IGNORE]');f.runtime.receiveGitHubEvent(first);f.runtime.receiveGitHubEvent(second);
+ await f.settle(()=>f.runtime.list().length===1);assert.equal(f.assessments.length,0);assert.equal(calls[0].triggers.length,2);assert.equal(calls[1].triggers.length,1);assert.equal(calls[1].triggerIds[0],first.id);assert.deepEqual(f.runtime.getDomainTicket(f.runtime.list()[0].id).origin.triggerIds,[first.id]);
+});
+for(const read of [false,true])test(`source routing ${read?'refreshes an actual read':'ignores unexposed target progress'}`,async t=>{
+ let target,calls=0;const f=fixture(t,{routeExplicit:async input=>{calls++;if(read)input.readContext({resource:'tickets',recordId:target});if(calls===1)f.runtime.note(target,'Progress changed while routing another request');return routed(input,'accept');}});
+ target=(await f.first()).id;f.enable();f.runtime.receiveGitHubEvent(f.event('Create separate requested task; related context is #1',{issueNumber:2}));
+ await f.runtime.runNext();if(read)f.state(store=>store.db.exec("UPDATE effects SET due=0 WHERE kind='assessment'"));await f.settle(()=>f.runtime.list().length===2);assert.equal(calls,read?2:1);assert.equal(f.assessments.length,0);
 });

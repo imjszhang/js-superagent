@@ -56,6 +56,7 @@ export function createHarnessRegistry({ adapters = [], assessors = createBuiltin
       const { driver, adapterVersion, requiredCapabilities, ...options } = normalized;
       const assessor = synchronous((entry.assessor?.create ?? entry.createAssessor)(options), 'Assessor factory');
       if (!assessor || typeof assessor.assess !== 'function') throw new Error('Harness Assessor must implement assess');
+      if (assessor.explicitRoutingVersion !== undefined && (assessor.explicitRoutingVersion !== 1 || typeof assessor.routeExplicit !== 'function')) throw new Error('Invalid explicit routing capability');
       return assessor;
     },
     describeExecution(execution, { role = 'worker' } = {}) {

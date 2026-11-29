@@ -238,7 +238,7 @@ test('missing or changed identity is not recovered by an observer', t => {
     if (change === 'missing') fs.unlinkSync(f.path);
     if (change === 'instance') fs.writeFileSync(join(f.directory, 'instance.json'), JSON.stringify({ ...f.identity, stateId: 'other' }));
     if (change === 'database') f.store.setMeta('instance:identity', { instanceId: f.identity.instanceId, stateId: 'other' });
-    if (change === 'schema') f.store.db.exec('PRAGMA user_version = 16');
+    if (change === 'schema') f.store.db.exec('PRAGMA user_version = 17');
     assert.throws(() => observer.assertCurrent(), { code: 'WATCH_REOPEN_REQUIRED' });
     if (change === 'missing') assert.equal(fs.existsSync(f.path), false);
   }
@@ -267,4 +267,13 @@ test('watch errors remain explicit and closing cancels queued callbacks', async 
   observer.watchChanges(() => { calls++; });
   registrations[1].listener('change', 'state.sqlite-wal'); observer.close();
   await delay(40); assert.equal(calls, 0); assert.equal(registrations[1].emitter.closed, true);
+});
+
+test('schema 16 explicit-routing state remains readable and host-reference reconciliation is read-only',t=>{
+ const f=fixture(t);f.ticket();const observer=f.observer();f.store.db.exec('PRAGMA user_version=16');
+ const before=f.store.db.prepare('PRAGMA data_version').get().data_version;
+ assert.equal(observer.readTicket('one').status,'queued');assert.equal(observer.findTicketsByHostReferences([reference])[0].matches[0].id,'one');
+ assert.equal(observer.previewHostFacts(fact).status,'would-store');assert.equal(f.store.db.prepare('PRAGMA data_version').get().data_version,before);
+ const reopened=f.observer();assert.equal(reopened.readTicket('one').status,'queued');
+ f.store.db.exec('PRAGMA user_version=17');assert.throws(()=>reopened.readTicket('one'),{code:'WATCH_REOPEN_REQUIRED'});assert.throws(()=>f.observer(),/newer|schema|version/);
 });

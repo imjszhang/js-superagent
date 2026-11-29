@@ -1,6 +1,7 @@
 // A trusted producer registered through the public DSH jobs API. Existing
 // arbitrary bash jobs have no public pid and are deliberately not adopted.
 import { spawn } from 'node:child_process';
+import { PosixProcessTree } from './posix-process-tree.mjs';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { resolve, relative, isAbsolute } from 'node:path';
@@ -35,7 +36,7 @@ export function createDshPreviewProducer(jobs, { sessionId, registerOwner, publi
   const records = new Map();
   return {
     async start(launch, { callId, rootCallId = callId }) {
-      let guardian, timer, outcome, cancelled = false, childPid, resolveReady, rejectReady;
+      let guardian, timer, outcome, tree, fallback, cancelled = false, childPid, resolveReady, rejectReady;
       const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; }); ready.catch(() => {});
       const send = message => { if (guardian?.connected) guardian.send(message, error => { if (error) rejectReady(error); }); };
       const stop = reason => { cancelled = true; send({ type: 'abort', reason }); };
@@ -54,14 +55,34 @@ export function createDshPreviewProducer(jobs, { sessionId, registerOwner, publi
               if (message.type === 'ready') void registerOwner({ callId, jobId: handle.id, guardianPid: guardian.pid }).then(() => {
                 if (!cancelled) send({ type: 'start', executable: launch.command, args: launch.args, cwd: launch.cwd, killGraceMs });
               }).catch(error => { rejectReady(error); stop('preview-owner-registration-failed'); });
+              if (message.type === 'tree' && tree) {
+                try { tree.importSnapshot(message.ownership); } catch (error) { rejectReady(error); stop('preview-identity-invalid'); }
+              }
               if (message.type === 'child') {
-                childPid = message.pid; send({ type: 'ack-child' });
-                resolveReady({ jobId: handle.id, guardianPid: guardian.pid, commandPid: childPid });
+                try {
+                  tree = new PosixProcessTree(message.pid, { snapshot: message.ownership });
+                  if (!message.ownership || !tree.rootBirth) throw new Error('Missing preview process ownership');
+                  childPid = message.pid;
+                  if (!cancelled) { send({ type: 'ack-child' }); resolveReady({ jobId: handle.id, guardianPid: guardian.pid, commandPid: childPid }); }
+                } catch (error) { rejectReady(error); stop('preview-identity-invalid'); }
               }
             });
             guardian.once('error', error => { rejectReady(error); resolveDone({ status: 'failed', detail: 'Preview guardian could not start' }); });
-            guardian.once('close', () => { clearTimeout(timer); rejectReady(new Error('Preview ended before it became ready'));
-              resolveDone({ status: outcome?.code === 0 && !cancelled ? 'completed' : cancelled ? 'killed' : 'failed', detail: outcome?.reason ?? 'Preview process ended' }); });
+            let guardianClosed = false, fallbackDone = false;
+            const finish = () => {
+              if (!guardianClosed || fallback && !fallbackDone) return;
+              clearTimeout(timer); rejectReady(new Error('Preview ended before it became ready'));
+              const clean = outcome && outcome.code === 0 && !outcome.signal && !outcome.error && !outcome.reason;
+              resolveDone({ status: clean && !cancelled ? 'completed' : cancelled ? 'killed' : 'failed', detail: outcome?.reason ?? 'Preview process ended' });
+            };
+            guardian.once('exit', () => {
+              if (!outcome) {
+                rejectReady(new Error('Preview guardian exited without cleanup acknowledgement'));
+                fallback = (async () => { await tree?.stop(killGraceMs); guardian.stdout.destroy(); guardian.stderr.destroy(); })();
+                fallback.then(() => { fallbackDone = true; finish(); });
+              }
+            });
+            guardian.once('close', () => { guardianClosed = true; finish(); });
           });
           return { cancel: stop, done };
         } });

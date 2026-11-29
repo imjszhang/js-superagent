@@ -1,3 +1,4 @@
+import { createExecutionBudget, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS } from './execution-budget.mjs';
 import { createMachineCoordinator } from '../machine-coordination.mjs';
 import { inspectProjectIdentity, assertProjectIdentity, assertLegacyProjectRoot } from '../project-identity.mjs';
 import { childOwner } from '../runtime-owner.mjs';
@@ -143,17 +144,17 @@ export class RuntimeMachineGuard {
     this.lease = undefined; this.verified = undefined;
     clearInterval(this.timer); this.timer = undefined;
   }
-  async takeSlot(key, kind, signal) {
+  async takeSlot(key, kind, signal, budget) {
     this.assert();
     this.waiting.set(key, { key, kind, since: new Date().toISOString() });
     try {
       for (;;) {
-        signal?.throwIfAborted(); this.assert();
+        signal?.throwIfAborted(); budget?.check('machine-slot'); this.assert();
         const result = this.coordinator.acquireSlot({ key, kind });
-        if (result.acquired) { this.yieldedSlots.delete(key); this.slots.set(key, result.slot); return result.slot; }
+        if (result.acquired) { this.yieldedSlots.delete(key); this.slots.set(key, result.slot); budget?.check('machine-slot-acquired'); return result.slot; }
         await new Promise(resolve => setTimeout(resolve, 25));
       }
-    } catch (error) { this.coordinator.cancelSlot(key); throw error; }
+    } catch (error) { this.coordinator.cancelSlot(key); this.releaseSlot(key); throw error; }
     finally { this.waiting.delete(key); }
   }
   releaseSlot(key) {
@@ -166,30 +167,46 @@ export class RuntimeMachineGuard {
   async slotChanged({ parent, held }, signal) {
     const key = parent.runId;
     if (!held) { const slot=this.slots.get(key); if(slot){this.coordinator.yieldSlot(slot);this.yieldedSlots.set(key,slot);this.slots.delete(key);} return; }
-    if (!this.slots.has(key)) await this.takeSlot(key, parent.jobId ? 'child' : 'worker', signal);
+    if (!this.slots.has(key)) await this.takeSlot(key, parent.jobId ? 'child' : 'worker', signal, this.executionBudgets?.get(key));
   }
   assertWait({ record, releaseSlot }) {
     if (record.kind === 'agent' && releaseSlot === false && this.coordinator.status().limits.maxActiveExecutions !== null) {
       throw Object.assign(new Error('A limited machine budget requires handing off the parent slot while waiting for a child'), {code:'MACHINE_CHILD_CAPACITY'});
     }
   }
-  async model(work, input, kind) {
+  async model(work, input, kind, driverTimeoutMs) {
     const key = input.runId ?? `${kind}-${randomUUID()}`;
-    await this.takeSlot(key, kind, input.signal);
+    const timeoutMs = input.timeoutMs === undefined ? driverTimeoutMs : driverTimeoutMs === undefined ? input.timeoutMs : Math.min(input.timeoutMs, driverTimeoutMs);
+    // Ordinary workers keep their historical budget start after machine admission.
+    // Host-deadlined recovery/child/coordinator inputs already have a fixed cap.
+    const budget = createExecutionBudget({ deadlineAt: input.deadlineAt ?? this.inputDeadlines?.get(input), ...(kind === 'coordinator' ? { timeoutMs } : {}), signal: input.signal, now: this.now });
     const registerProcess = input.registerProcess;
     const guardians = [];
+    let executionBudget;
     try {
+      await this.takeSlot(key, kind, input.signal, budget);
+      budget.check('machine-ready');
       await this.ready();
-      return await work({ ...input, registerProcess: pid => {
+      budget.check('machine-ready');
+      executionBudget = createExecutionBudget({ deadlineAt: budget.deadlineAt, timeoutMs, signal: input.signal, now: this.now });
+      if (executionBudget.deadlineAt) (this.inputDeadlines ??= new WeakMap()).set(input, executionBudget.deadlineAt);
+      (this.executionBudgets ??= new Map()).set(key, executionBudget);
+      const result = await work({ ...executionBudget.input(input, 'model-start'), signal: executionBudget.signal,
+        [EXECUTION_COMPLETED]: at => { executionBudget.complete(at); input[EXECUTION_COMPLETED]?.(at); },
+        [EXECUTION_CONTINUING]: () => { executionBudget.resume(); input[EXECUTION_CONTINUING]?.(); }, registerProcess: pid => {
         this.assert(); const result = registerProcess?.(pid);
         const owner = childOwner(pid); if (owner !== null) guardians.push(owner);
         const slot=this.slots.get(key);if(slot)this.coordinator.heartbeatSlot(slot,{guardians});
         this.heartbeat(); return result;
       } });
-    } finally { this.heartbeatIfOwned(); this.releaseSlot(key); }
+      const completed = executionBudget.finish(result);
+      if (executionBudget.completed) executionBudget.checkResult(completed, 'model-result');
+      else executionBudget.check('model-result');
+      return completed;
+    } finally { this.executionBudgets?.delete(key); executionBudget?.dispose(); budget.dispose(); this.heartbeatIfOwned(); this.releaseSlot(key); }
   }
   driver(driver, kind = 'worker') {
-    const methods = new Set(['run','assess','handleEvent','inspectContinuation']), cache = new Map();
+    const methods = new Set(['run','assess','handleEvent','inspectContinuation','routeExplicit']), cache = new Map();
     // A facade also supports frozen adapters; proxying their non-configurable
     // method properties directly would violate JavaScript proxy invariants.
     return new Proxy({}, { ownKeys:()=>Reflect.ownKeys(driver), has:(_target,key)=>key in driver,
@@ -197,7 +214,7 @@ export class RuntimeMachineGuard {
       get: (_target,key) => {
       const value=Reflect.get(driver,key,driver);
       if(typeof value!=='function')return value;
-      if(!cache.has(key))cache.set(key,methods.has(key) ? input=>this.model(arg=>value.call(driver,arg),input,kind) : value.bind(driver));
+      if(!cache.has(key))cache.set(key,methods.has(key) ? input=>this.model(arg=>value.call(driver,arg),input,kind,driver[EXECUTION_TIMEOUT_MS]) : value.bind(driver));
       return cache.get(key);
     } });
   }

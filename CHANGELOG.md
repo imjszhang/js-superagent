@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.0-alpha.0 — 2026-11-29
+
+- Add versioned explicit-request routing with host-owned original-input identity, scoped freshness checks and an opt-in coordinator mode. Legacy coordination and inferred assessments remain supported.
+- Use verified process-tree cleanup without an unconditional grace delay, asynchronous snapshots, identity-preserving supervision and awaited fallback cleanup.
+- Enforce absolute execution deadlines across machine admission, bounded assessment and native drivers, preserving existing task-specific budget origins and cleanup ownership.
+- Explicit mode requires assessor capability version 1 and state schema 16. Default legacy initialization stays on schema 15; reverting the mode does not downgrade state. Preserve original stop targets, material provenance, manual recovery cycles and legacy session bindings. See the explicit-routing, process-cleanup and execution-budget guides for adoption boundaries.
+
 ## 0.15.0-alpha.23 — 2026-11-29
 
 - Correct alpha.22's overstrict Codex coordinator compaction validation: consume the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; ignore unused metadata on the native protocol's open objects. In particular, accept the optional `contentTokenCount` on completed notifications.

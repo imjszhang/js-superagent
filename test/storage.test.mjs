@@ -84,10 +84,10 @@ test('v1 upgrade preserves legacy records and makes a consistent one-time backup
 
 test('future database versions are rejected without rewriting their schema', t => {
   const f = fixture(t), db = new DatabaseSync(f.path);
-  db.exec('PRAGMA user_version=16'); db.close();
-  assert.throws(() => new Store(f.path), /Unsupported state schema: 16/);
+  db.exec('PRAGMA user_version=17'); db.close();
+  assert.throws(() => new Store(f.path), /Unsupported state schema: 17/);
   const after = new DatabaseSync(f.path);
-  try { assert.equal(after.prepare('PRAGMA user_version').get().user_version, 16); }
+  try { assert.equal(after.prepare('PRAGMA user_version').get().user_version, 17); }
   finally { after.close(); }
 });
 

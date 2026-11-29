@@ -36,7 +36,7 @@ export function openProjectObserver({ projectRoot } = {}) {
   }
   function databaseIdentity() {
     const schema = Number(store.db.prepare('PRAGMA user_version').get().user_version);
-    if (![14, 15].includes(schema)) throw fail('PROJECT_STATE_UNSUPPORTED', `Observation requires supported state schema 14 or 15; found ${schema}`);
+    if (![14, 15, 16].includes(schema)) throw fail('PROJECT_STATE_UNSUPPORTED', `Observation requires supported state schema 14, 15 or 16; found ${schema}`);
     const saved = store.getMeta('instance:identity');
     if (!saved || saved.instanceId !== pinned.identity.instanceId || saved.stateId !== pinned.identity.stateId)
       throw fail('PROJECT_IDENTITY_CONFLICT', 'State database does not belong to the project instance');

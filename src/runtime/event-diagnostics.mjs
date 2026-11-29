@@ -134,7 +134,7 @@ function eventView(state, id) {
   const assessment = assessmentRef ? state.meta.get(`assessment:${assessmentRef}`) : null;
   const assessmentInfo = assessment ? { evalId: assessmentRef, status: assessment.status, ...(assessment.status==='failed'?publicAssessmentFailure(assessment):{failureKind:null,code:null,retryable:false}), attempts: assessment.attempts ?? null, corrections: assessment.corrections ?? 0, retries: assessment.retries ?? 0, message: assessment.status === 'failed' ? assessmentFailureMessage(assessment) : null } : null;
   const requests = [...state.meta.entries()].filter(([key, value]) => key.startsWith('coordination:event:') && value.references?.triggerId === id)
-    .flatMap(([, value]) => (value.receipts ?? []).filter(receipt => receipt.kind === 'request' && receipt.result?.triggerId).map(receipt => assessmentStatus(state.store, receipt.result.triggerId)));
+    .flatMap(([, value]) => (value.receipts ?? []).filter(receipt => ['request','route'].includes(receipt.kind) && receipt.result?.triggerId).map(receipt => assessmentStatus(state.store, receipt.result.triggerId)));
   const evaluationStatus=evalThreads.some(thread=>thread.status==='evaluating')?'evaluating':evalThreads.some(thread=>thread.status==='pending')?'pending':assessment?.status==='failed'?'failed':decisions.length?'decided':'none';
   const contextNotices=state.notesByEvent.get(id)??[];
   const tickets=[];

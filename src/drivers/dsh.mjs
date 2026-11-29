@@ -1,7 +1,7 @@
+import { withExecutionBudget, EXECUTION_COMPLETED, EXECUTION_TIMEOUT_MS } from '../runtime/execution-budget.mjs';
 import { nativeHandoffClosed, nativeHandoffJobIds, nativeHandoffEvidenceReceipts, createNativeHandoffOwnership } from '../runtime/native-handoff.mjs';
 import { validateNativeHandoff } from './dsh-lease.mjs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { execFileProbe as exec } from './executable-probe.mjs';
 import { mkdirSync, lstatSync, readFileSync, writeFileSync, appendFileSync, realpathSync, existsSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -25,7 +25,6 @@ function requireFinalResponse(terminal, text) {
   if (!text.trim()) throw nativeResultError('DSH_MISSING_FINAL_REPORT', 'DSH completed the turn without a final response');
 }
 
-const exec = promisify(execFile);
 const ID = /^[A-Za-z0-9_-]{1,120}$/;
 function object(value, name, keys) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new Error(`${name} must be an object`);
@@ -134,6 +133,10 @@ function redactor(secret) {
 }
 /** Literal SDK input, no command routing. The caller owns authorization and reports. */
 export async function executeDshTurn(value, input) {
+  const options = validateDshOptions(value, { role: input.role ?? 'worker', driver: 'dsh-sdk' });
+  return withExecutionBudget(input, options.timeoutMs, (bounded) => executeDshTurnBounded(value, bounded));
+}
+async function executeDshTurnBounded(value, input) {
   if (input.mode !== undefined && input.mode !== 'sdk') throw new Error('DSH headless was removed; migrate explicitly to dsh-sdk');
   if (input.adoption) throw Object.assign(new Error('DSH pending input wakeup is unsupported in the supported releases; the original queue is preserved for inspection'), { code: 'NATIVE_PENDING_WAKEUP_UNSUPPORTED' });
   const role = input.role ?? 'worker', driver = 'dsh-sdk';
@@ -141,8 +144,8 @@ export async function executeDshTurn(value, input) {
   if (!ID.test(input.runId ?? '') || typeof input.prompt !== 'string' || !input.prompt.trim() || Buffer.byteLength(input.prompt) > 512 * 1024) throw new Error('Invalid DSH run identity or prompt');
   if (typeof input.registerProcess !== 'function' || typeof input.checkpoint !== 'function') throw new Error('DSH requires process registration and session checkpoint callbacks');
   if (input.signal?.aborted) throw new Error('DSH execution cancelled before launch');
-  let deadline = Date.now() + options.timeoutMs;
-  const version = await probeDsh(options, { signal: input.signal, timeoutMs: Math.min(10000, options.timeoutMs) });
+  let deadline = Math.min(Date.now() + options.timeoutMs, Date.parse(input.deadlineAt));
+  const version = await probeDsh(options, { signal: input.signal, timeoutMs: Math.min(10000, deadline - Date.now()) });
   input.checkpointNative?.({ adapter: 'dsh-sdk', nativeVersion: version.version, nativeHandoffSupported: supportsDshNativeHandoff(version.version),
     nativePreviewSupported: role === 'worker' && supportsDshNativeHandoff(version.version) && options.permission !== 'read-only' && !!input.nativePreviewProfiles?.length });
   const remaining = () => { const result = deadline - Date.now(); if (result < 1) throw new Error('DSH execution timed out before launch'); return result; };
@@ -334,14 +337,17 @@ export async function executeDshTurn(value, input) {
       return structuredClone(ownership.current);
     },
     async resume(next) {
+      return withExecutionBudget(next, options.timeoutMs, async (next, budget) => {
       if (!held || currentTurn || closing || Date.now() >= deadline || next.session?.id !== sessionId || realpathSync(next.projectRoot) !== cwd ||
           next.nativeHandoff?.current?.record.id !== ownership.current?.id) throw new Error('Native handoff is not resumable');
       held = false; resumed = true; input = next; successful = false; policyApplied = false; handoffResultsConsumed = false; initialContextDelivered = false;
-      if(ownership.current?.previews?.length){deadline=Math.min(Date.now()+options.timeoutMs,...ownership.current.previews.map(value=>Date.parse(value.expiresAt)));transport.setDeadline(deadline);}
+      deadline = Math.min(deadline, Date.parse(budget.deadlineAt), ...(ownership.current?.previews ?? []).map(value => Date.parse(value.expiresAt)));
+      transport.setDeadline(deadline);
       bridge.rebind(input); transport.setSignal(input.signal); initializeRun();
       observation = createDshExecutionObserver({ driver: namespace, runId: input.runId, sessionId: () => sessionId, emit: input.observeExecutionState });
       liveInputs.clear(); sawToolCall = false; initialMessageId = undefined;
       return runCurrent();
+      });
     },
   };
   const runCurrent = async () => {
@@ -437,6 +443,7 @@ export async function executeDshTurn(value, input) {
                 ...(previewEvidence?.length?{previews:previewEvidence,settledJobIds:[...settledJobs.keys()]}:{}),
                 reportBoundary:{state:parsed.state,assistantSequence:assistantSeq,terminalSequence:terminalSeq,question:parsed.attention?.question??null} });
               if (await ownership.propose(record, ownerControl, (candidate, control) => input.nativeHandoff.hold(candidate, control))) {
+                input[EXECUTION_COMPLETED]?.();
                 deadline=proposedDeadline;transport.setDeadline(deadline);
                 held = true; collecting = false; successful = true; transport.setSignal(undefined);
                 closeCollected(ids);
@@ -479,6 +486,7 @@ export async function executeDshTurn(value, input) {
       collecting = false;
       if (collectedEvidence.size) input.checkpointNative?.({ nativeJobResults: { path: join(home, 'native-job-results.json'),
         jobIds: [...collectedEvidence.keys()], digest: createHash('sha256').update(JSON.stringify([...collectedEvidence.values()])).digest('hex') } });
+      input[EXECUTION_COMPLETED]?.(); transport.beginCleanup();
       await rpc('shutdown');
     }
     await transport.closed;
@@ -516,7 +524,7 @@ export function createDshSdkDriver(value, context = {}) {
   const role = context.role ?? 'worker';
   const options = validateDshOptions(value, { driver: 'dsh-sdk', role }), active = new Map();
   const nativeBackgroundOwnership = role === 'worker' && options.permission !== 'read-only';
-  return { reportVersion: 2, capabilities: Object.freeze({ reportVersion: 2, sessionResume: true, boundedContextVersion: 1, structuredProgress: !!options.enableAgentTools, realtimeInput: true, inputAcknowledgements: true, backgroundTasks: !!options.enableManagedJobs, subagents: !!options.enableManagedJobs, agentTools: !!options.enableAgentTools, nativeBackgroundOwnership,
+  return { [EXECUTION_TIMEOUT_MS]: options.timeoutMs, reportVersion: 2, capabilities: Object.freeze({ reportVersion: 2, sessionResume: true, boundedContextVersion: 1, structuredProgress: !!options.enableAgentTools, realtimeInput: true, inputAcknowledgements: true, backgroundTasks: !!options.enableManagedJobs, subagents: !!options.enableManagedJobs, agentTools: !!options.enableAgentTools, nativeBackgroundOwnership,
     ...(options.materialAccess === 'host-only' ? { boundedMaterialReadsVersion: 1 } : {}), ...(options.enableAgentTools ? { workspacePreparationVersion: 1 } : {}) }),
     async inspectRecovery(input) {
       return inspectDshRecovery(options, input);

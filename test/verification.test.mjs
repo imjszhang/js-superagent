@@ -21,9 +21,14 @@ function profile(code, overrides = {}) {
 
 test('host verification records command facts and allows actual localhost listener tests', async t => {
   const { root, workspace } = fixture(t), records = [];
-  const result = await runVerification({ projectRoot: root, workspace, profile: profile("require('node:net').createServer().listen(0, '127.0.0.1', function () { console.log('port check passed'); this.close(); });"), persist: value => records.push(value) });
+  // The command stays alive until its persisted PID/birth identity is acknowledged.
+  // Otherwise this tiny listener can exit before the guardian's async ps finishes.
+  const code = "process.stdin.once('end', () => { require('node:net').createServer().listen(0, '127.0.0.1', function () { console.log('port check passed'); this.close(); }); }); process.stdin.resume();";
+  const result = await runVerification({ projectRoot: root, workspace, profile: profile(code), persist: value => records.push(value) });
   assert.equal(result.status, 'passed'); assert.equal(result.isolation, false);
   assert.deepEqual(records.map(record => record.status), ['pending', 'running', 'running', 'running', 'passed']);
+  assert.ok(Number.isSafeInteger(records[3].childPid) && records[3].childPid > 1);
+  assert.equal(records[3].childPid, result.childPid);
   assert.equal(result.exitCode, 0);
   assert.match(readFileSync(result.logs.stdout, 'utf8'), /port check passed/);
   assert.equal(verificationMatches({ projectRoot: root, workspace, verification: result }), true);
@@ -117,4 +122,20 @@ test('trusted verification paths keep large unrelated content outside the proof 
   assert.equal(verificationMatches({ projectRoot: root, workspace, verification: result }), true);
   writeFileSync(join(workspace.path, 'source.js'), 'changed');
   assert.equal(verificationMatches({ projectRoot: root, workspace, verification: result }), false);
+});
+
+test('verification guardian failure waits for inherited-pipe independent descendant cleanup', {timeout:10000}, async t => {
+  const { root, workspace } = fixture(t), pidFile=join(workspace.path,'tool.pid');
+  let guardianPid, childPid;
+  const code=`const {spawn}=require('node:child_process');const tool=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},100)"],{detached:true,stdio:'ignore'});require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(tool.pid));setInterval(()=>{},100);`;
+  const running=runVerification({projectRoot:root,workspace,profile:profile(code,{timeoutMs:5000}),persist(value){guardianPid=value.pid??guardianPid;childPid=value.childPid??childPid;}});
+  let tool;
+  for(let i=0;i<200&&!tool;i++) {
+    try { tool=Number(readFileSync(pidFile,'utf8')); } catch {}
+    if(!tool)await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.ok(tool);await new Promise(resolve=>setTimeout(resolve,250));
+  process.kill(guardianPid,'SIGKILL');const result=await running;
+  assert.equal(result.status,'failed');assert.match(result.error,/without a result/);
+  for(const pid of [guardianPid,childPid,tool])assert.throws(()=>process.kill(pid,0),{code:'ESRCH'},'verification must not settle before cleanup');
 });

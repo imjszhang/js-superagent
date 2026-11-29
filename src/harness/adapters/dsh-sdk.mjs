@@ -1,6 +1,6 @@
 import { createDshSdkDriver, executeDshTurn, validateDshOptions, probeDsh } from '../../drivers/dsh.mjs';
 import { validateNativeHandoff } from '../../drivers/dsh-lease.mjs';
-import { jsonAssessmentPrompt, parseAssessmentReport } from '../../runtime/assessment.mjs';
+import { jsonAssessmentPrompt, parseAssessmentReport, AssessmentFormatError } from '../../runtime/assessment.mjs';
 import { createTurnAssessor } from '../../runtime/turn-assessor.mjs';
 
 function stripCoordinatorTools(execution) {
@@ -20,9 +20,9 @@ async function runTurn(config, turn) {
   if (continuation) {
     try { return JSON.parse(result.text); } catch { throw new Error('Invalid DSH continuation decision'); }
   }
-  if (turn.kind === 'event') {
+  if (['event','route'].includes(turn.kind)) {
     try { return JSON.parse(boundedText(result, 'DSH coordination result exceeded its report bound')); }
-    catch (error) { if (error.message === 'DSH coordination result exceeded its report bound') throw error; throw new Error('DSH coordinator returned an invalid work-event report'); }
+    catch (error) { if (error.message === 'DSH coordination result exceeded its report bound') throw error; throw turn.kind==='route'?new AssessmentFormatError('DSH router returned invalid JSON'):new Error('DSH coordinator returned an invalid work-event report'); }
   }
   return parseAssessmentReport(result.text, 'DSH');
 }

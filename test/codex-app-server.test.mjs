@@ -96,7 +96,7 @@ test('session startup timeout, overall deadline and cancellation stop owned proc
     assert.ok(f.guardians.every(pid => !alive(pid)));
   }
   const overall = setup(t, { threadDelay: 5000 });
-  await assert.rejects(overall.driver({ timeoutMs: 750, startupTimeoutMs: 10_000 }).run(overall.input), /App-server execution timed out after 750ms/);
+  await assert.rejects(overall.driver({ timeoutMs: 750, startupTimeoutMs: 10_000 }).run(overall.input), error => error.code === 'EXECUTION_BUDGET_EXHAUSTED' && error.retryable === false);
   assert.equal(overall.sessions.length, 0);
   assert.ok(overall.guardians.every(pid => !alive(pid)));
 
@@ -190,7 +190,7 @@ test('cancellation interrupts the native turn and kills owned detached tool desc
   await new Promise(resolve => setTimeout(resolve, 160));
   const tool = Number(readFileSync(join(f.projectRoot, 'tool.pid'), 'utf8'));
   f.controller.abort(); await rejection;
-  await until(() => !alive(tool));
+  assert.equal(alive(tool), false, 'cleanup must finish before run settles');
   assert.ok(f.guardians.every(pid => !alive(pid)));
 });
 
@@ -202,7 +202,7 @@ test('invalid frames, observer failures, unavailable executables and timeout fai
   const missing = setup(t);
   await assert.rejects(createCodexAppServerDriver({ executable: join(missing.projectRoot, 'absent'), killGraceMs: 10, timeoutMs: 1000 }).run(missing.input), /ENOENT|exited/);
   const long = setup(t, { finishDelay: 30_000 });
-  await assert.rejects(long.driver({ timeoutMs: 250 }).run(long.input), /timed out/);
+  await assert.rejects(long.driver({ timeoutMs: 250 }).run(long.input), error => error.code === 'EXECUTION_BUDGET_EXHAUSTED' && error.retryable === false);
 });
 
 test('unexpected supervisor death still cleans the interactive server and its tools', { timeout: 10000 }, async t => {
@@ -212,7 +212,7 @@ test('unexpected supervisor death still cleans the interactive server and its to
   await new Promise(resolve => setTimeout(resolve, 160));
   const tool = Number(readFileSync(join(f.projectRoot, 'tool.pid'), 'utf8'));
   process.kill(f.guardians[0], 'SIGKILL');
-  await rejection; await until(() => !alive(tool));
+  await rejection; assert.equal(alive(tool), false, 'guardian fallback must finish before rejection');
   assert.ok(f.guardians.every(pid => !alive(pid)));
 });
 
@@ -455,4 +455,13 @@ test('preview reporting uses the current host-owned open PR binding, never claim
       assert.doesNotMatch(prompt, /Host-verified preview review route: owned-open-PR/);
     }
   }
+});
+
+
+test('Codex preserves a timely report while its TERM-resistant tool finishes cleanup after the deadline', async t => {
+  const f = setup(t, { finishDelay: 300, start: `const tool=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},100)"],{detached:true,stdio:'ignore'});writeFileSync(process.cwd()+'/tool.pid',String(tool.pid));` });
+  const deadlineAt = new Date(Date.now() + 1500).toISOString();
+  const report = await f.driver({ killGraceMs: 1700 }).run({ ...f.input, deadlineAt });
+  assert.equal(report.state, 'ready'); assert.ok(Date.now() > Date.parse(deadlineAt));
+  assert.ok(f.guardians.every(pid => !alive(pid))); assert.equal(alive(Number(readFileSync(join(f.projectRoot, 'tool.pid'), 'utf8'))), false);
 });

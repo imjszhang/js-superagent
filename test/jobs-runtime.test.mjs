@@ -114,7 +114,13 @@ if(request.id===101&&request.result){const result=JSON.parse(request.result.cont
   configure(runtime, { check: command(30), child: { kind: 'agent', version: '1', instruction: 'Use the check profile without editing files.', paths: ['example.txt'] } },
     { childExecution: { driver: 'codex-app-server', executable, timeoutMs: 5000, killGraceMs: 40, enableManagedJobs: true } });
   const ticket = runtime.submit({ text: 'Run a nested check' }); runtime.start({ intervalMs: 10 });
-  await until(() => runtime.get(ticket.id).status === 'completed'); await delay(100);
+  await until(() => ['completed', 'failed', 'cancelled', 'interrupted', 'waiting'].includes(runtime.get(ticket.id).status));
+  const settled = runtime.get(ticket.id);
+  assert.equal(settled.status, 'completed', JSON.stringify({ ticketStatus: settled.status, report: settled.reports.at(-1),
+    jobs: runtime.listJobs(ticket.id).map(job => ({ kind: job.kind, status: job.status, error: job.error,
+      deadlineAt: job.deadlineAt, turns: job.turns?.map(turn => ({ status: turn.status, error: turn.error })),
+      executionStatus: job.execution?.status, executionError: job.execution?.error })) }));
+  await delay(100);
   const jobs = runtime.listJobs(ticket.id); assert.equal(jobs.length, 2); assert.ok(jobs.every(job => job.status === 'completed'));
   assert.equal(runs, 1); assert.equal(runtime.getDomainTicket(ticket.id).undelivered.length, 0);
   assert.equal(runtime.getDomainTicket(ticket.id).inputs.filter(input => input.kind === 'note' && input.text.startsWith('Managed job ')).length, 1);

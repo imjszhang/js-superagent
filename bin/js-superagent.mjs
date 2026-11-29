@@ -22,7 +22,7 @@ const help = `js-superagent --project <directory> <command>
   --help, -h             Show this help
 
   init                   Initialize project-local configuration and SQLite state
-  upgrade                Back up and upgrade stopped project state to schema 15
+  upgrade                Back up and upgrade stopped project state to baseline schema 15 (explicit routing opt-in uses 16)
   doctor                 Inspect installation (no model call)
   setup check            Unified read-only project setup report; --check-connections probes metadata/account reads
   diagnostics events [file]  Read event routing and delivery facts; optional JSON filters
@@ -74,7 +74,7 @@ const help = `js-superagent --project <directory> <command>
   reevaluate <trigger>  Return a saved trigger to coordination
   request-status <id>   Ask the Worker for current task status
   coordinator status     Inspect coordinator settings and revision history
-  coordinator set <file> <revision>  Save trusted JSON settings with revision check
+  coordinator set <file> <revision>  Save trusted JSON settings with revision check (routingMode: legacy|explicit)
   status                 List tickets
   show <id>              Read a ticket, inputs and reports
   reply <id> <text>      Queue follow-up input (does not change scope)

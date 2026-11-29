@@ -1,7 +1,7 @@
 import { projectStateDirectory as stateDir } from '../src/state-paths.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,7 +20,7 @@ const dm = (id, text, extra = {}) => ({ sender: { sender_id: { open_id: extra.fr
   message: { message_id: id, chat_id: 'oc_dm', chat_type: 'p2p', message_type: 'text', create_time: '1793491200000', content: JSON.stringify({ text }),
     ...(extra.parent ? { parent_id: extra.parent } : {}) } });
 
-function project(t, { worker = [], assess = async () => ({ kind: 'ignore', reason: 'unused', rules: [] }), coordinator = () => ({ summary: 'nothing', actions: [] }) } = {}) {
+function project(t, { worker = [], routeExplicit, assess = async () => ({ kind: 'ignore', reason: 'unused', rules: [] }), coordinator = () => ({ summary: 'nothing', actions: [] }) } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'js-superagent-operator-')));
   const calls = { create: [], reply: [], patch: [], failed: 0 }, events = [], control = { failCreate: false };
   let sent = 0, runs = 0;
@@ -42,6 +42,7 @@ function project(t, { worker = [], assess = async () => ({ kind: 'ignore', reaso
       return typeof step === 'function' ? step(input) : step;
     } }),
     createAssessor: () => ({
+      ...(routeExplicit?{explicitRoutingVersion:1,routeExplicit}:{}),
       assess,
       async handleEvent(input) { events.push(input); input.checkpoint({ driver: 'operator-fixture', id: 'coordinator-session' }); return coordinator(input); },
     }) }] });
@@ -51,7 +52,7 @@ function project(t, { worker = [], assess = async () => ({ kind: 'ignore', reaso
   runtime.configure({ feishu: { appId: 'cli_bot', appSecretEnv: 'TEST_FEISHU_APP_SECRET', botOpenId: 'ou_bot', tenantKey: 'tenant',
     chats: [{ chatId: 'oc_group', type: 'group', mode: 'mentions' }], operator: { openId: 'ou_alice' } } });
   runtime.configureExecutor({ driver: 'operator-fixture' }, { expectedRevision: 0 });
-  runtime.configureCoordinator({ assessor: { driver: 'operator-fixture' }, workflowMode: 'continuous' }, { expectedRevision: 0 });
+  runtime.configureCoordinator({ assessor: { driver: 'operator-fixture' }, workflowMode: 'continuous', ...(routeExplicit?{routingMode:'explicit'}:{}) }, { expectedRevision: 0 });
   return { root, runtime, calls, events, control };
 }
 const waiting = { version: 2, state: 'waiting', summary: 'Two candidates found', artifacts: [], attention: { question: 'Decide each candidate.', decision } };
@@ -559,4 +560,55 @@ test('semantic unavailable replies once without being reported as an execution f
   assert.equal(runtime.eventDiagnostic(triggerId).evaluation.assessment.failureKind, null);
   assert.equal(calls.reply.filter(item => item.path.message_id === 'om_missing_info').length, 1);
   assert.match(calls.reply.at(-1).data.content, /补充信息/);
+});
+
+test('explicit Feishu acceptance retains original provenance and operator question delivery without candidate assessment',async t=>{
+ let routeCalls=0,assessmentCalls=0;
+ const {runtime,root,calls}=project(t,{worker:[legacyWaiting],assess:async()=>{assessmentCalls++;throw new Error('No second assessment expected');},routeExplicit:async input=>{
+  routeCalls++;return {kind:'accept',triggerId:input.intent.triggerIds[0],ticketId:null,title:'Original Feishu work',reason:'Explicit original request',read:null};
+ }});
+ await runtime.prepareExecution();runtime.receiveSourceEvent('feishu',dm('om_explicit_a','Please implement this original feature'));
+ await runtime.runNext();await runtime.flushNotifications();
+ const ticket=runtime.list()[0],event=runtime.coordinationStatus().events.find(row=>row.source?.messageId==='om_explicit_a');
+ assert.ok(ticket);assert.equal(routeCalls,1);assert.equal(assessmentCalls,0);assert.equal(event.status,'completed');
+ assert.equal(runtime.getDomainTicket(ticket.id).mandate.scope,'Please implement this original feature');
+ const db=new DatabaseSync(join(stateDir(root),'state.sqlite'));try{
+  const origin=JSON.parse(db.prepare('SELECT data FROM kv WHERE key=?').get(`assessment-origin:${event.routing.triggerId}`).data);
+  assert.equal(origin.eventId,event.id);assert.equal(origin.routingVersion,1);
+ }finally{db.close();}
+ const original=runtime.eventDiagnostics({query:'Please implement this original feature'}).items.find(row=>row.source==='feishu');
+ assert.equal(original.requests[0].ticketId,ticket.id);
+ assert.equal(calls.reply.filter(request=>request.path.message_id==='om_explicit_a').length,1);
+ assert.match(calls.reply.find(request=>request.path.message_id==='om_explicit_a').data.content,/已建立工单/);
+ assert.doesNotMatch(calls.reply.find(request=>request.path.message_id==='om_explicit_a').data.content,/已入队|Flomo/);
+ assert.ok(calls.create.some(request=>request.data.receive_id==='ou_alice'));
+ runtime.receiveSourceEvent('feishu',dm('om_explicit_a','Please implement this original feature'));await runtime.runNext();await runtime.flushNotifications();assert.equal(runtime.list().length,1);assert.equal(routeCalls,1);
+});
+
+test('explicit Feishu routing rejects a changed application identity before model exposure',async t=>{
+ let calls=0;const f=project(t,{worker:[legacyWaiting],routeExplicit:async input=>{calls++;return {kind:'accept',triggerId:input.intent.triggerIds[0],ticketId:null,title:'Old work',reason:'Old result',read:null};}});
+ await f.runtime.prepareExecution();f.runtime.receiveSourceEvent('feishu',dm('om_changed_app','Explicit work for the original application'));
+ await f.runtime.stop();f.runtime.configureV2({feishu:{appId:'cli_other'}});await f.runtime.prepareExecution();await f.runtime.runNext();await f.runtime.flushNotifications();
+ assert.equal(f.runtime.list().length,0);assert.equal(calls,0);assert.equal(f.calls.reply.length,0);assert.equal(f.calls.create.length,0);
+});
+
+test('explicit routing rolls back proxy, domain and origin when its receipt transaction fails',async t=>{
+ const f=project(t,{worker:[legacyWaiting],routeExplicit:async input=>({kind:'accept',triggerId:input.intent.triggerIds[0],ticketId:null,title:'Original work',reason:'Explicit request',read:null})});
+ await f.runtime.prepareExecution();f.runtime.receiveSourceEvent('feishu',dm('om_route_atomic','Implement original atomic request'));
+ const db=new DatabaseSync(join(stateDir(f.root),'state.sqlite'));
+ try{
+  db.exec("CREATE TRIGGER fail_route_receipt BEFORE INSERT ON receipts WHEN json_extract(NEW.data, '$.text') LIKE '已建立工单 %' BEGIN SELECT RAISE(ABORT, 'receipt storage failure'); END");
+  await f.runtime.runNext();assert.equal(f.runtime.list().length,0);assert.equal(db.prepare("SELECT count(*) AS n FROM kv WHERE key LIKE 'assessment-origin:%'").get().n,0);assert.equal(db.prepare('SELECT count(*) AS n FROM domain_tickets').get().n,0);
+  assert.ok(!f.runtime.notifications().some(row=>row.text.startsWith('已建立工单')));
+  db.exec('DROP TRIGGER fail_route_receipt');const event=f.runtime.coordinationStatus().events.find(row=>row.source?.messageId==='om_route_atomic');f.runtime.retryCoordination(event.id);await f.runtime.runNext();await f.runtime.flushNotifications();
+  assert.equal(f.runtime.list().length,1);assert.equal(f.calls.reply.filter(row=>/已建立工单/.test(row.data.content)).length,1);
+ }finally{db.close();}
+});
+
+test('explicit Feishu acceptance cannot borrow the local proxy material grant',async t=>{
+ const f=project(t,{worker:[legacyWaiting],routeExplicit:async input=>({kind:'accept',triggerId:input.intent.triggerIds[0],ticketId:null,title:'Read authorized material',reason:'Original request',read:null})});
+ writeFileSync(join(f.root,'notes.md'),'LOCAL_ONLY_MATERIAL');f.runtime.configureMaterials({entries:[{id:'project',project:'self',include:['notes.md'],views:['current'],readers:[{source:'local',id:'operator'}],destinations:[{source:'local',id:'operator'}]}],defaults:{sources:[{id:'project',view:{kind:'current'}}]}},{expectedRevision:0});
+ await f.runtime.prepareExecution();f.runtime.receiveSourceEvent('feishu',dm('om_material_origin','Inspect the original material'));await f.runtime.runNext();
+ assert.equal(f.runtime.list().length,0);assert.ok(!f.runtime.notifications().some(item=>/已建立工单/.test(item.text)));const event=f.runtime.coordinationStatus().events.find(row=>row.source?.messageId==='om_material_origin');assert.equal(event.status,'failed');
+ const db=new DatabaseSync(join(stateDir(f.root),'state.sqlite'));try{assert.equal(db.prepare("SELECT count(*) AS n FROM kv WHERE key LIKE 'assessment-origin:%'").get().n,0);}finally{db.close();}
 });

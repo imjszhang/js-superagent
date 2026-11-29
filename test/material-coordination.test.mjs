@@ -14,7 +14,7 @@ import {CoordinationInbox} from '../src/runtime/coordination.mjs';
 import {MATERIAL_NOTICE_TEXT,materialWithdrawalNotice} from '../src/runtime/material-notice.mjs';
 
 const principal={source:'local',id:'operator'}, secret='SYNTHETIC_MATERIAL_CANARY';
-function fixture(t,{external=false,feishu=false,question=false}={}) {
+function fixture(t,{external=false,feishu=false,question=false,routeExplicit}={}) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'material-coordination-')));
   const source=external?realpathSync(mkdtempSync(join(tmpdir(),'material-source-'))):root;
   writeFileSync(join(source,'notes.md'),secret);
@@ -36,14 +36,14 @@ function fixture(t,{external=false,feishu=false,question=false}={}) {
       await read(input.agentTools.contextResources().find(ref=>ref.resource==='materials'&&ref.value.kind==='file'));
     }
     return {version:2,state:'waiting',summary:secret,artifacts:[],attention:question?{question:secret}:null};
-  }},assessor:{async assess(input){assessments.push(input);input.checkpoint({driver:'fixture-assessor',id:input.session?.id??`candidate-${assessments.length}`});return assessmentCallback(input);},async handleEvent(input){
+  }},assessor:{...(routeExplicit?{explicitRoutingVersion:1,routeExplicit}:{}),async assess(input){assessments.push(input);input.checkpoint({driver:'fixture-assessor',id:input.session?.id??`candidate-${assessments.length}`});return assessmentCallback(input);},async handleEvent(input){
     events.push(input);input.checkpoint({driver:'fixture-assessor',id:input.session?.id??`coordinator-${events.length}`});return callback(input);
   }}};
   let runtime=createProjectAgent(options).init();
   const settings={entries:[{id:'project',project:external?{root:source,projectId:sourceIdentity.projectId,instanceId:sourceIdentity.instanceId}:'self',include:['notes.md'],views:['current'],readers:[principal],destinations:[principal]}]};
   runtime.configureMaterials(settings,{expectedRevision:0});
   if(feishu){process.env.MATERIAL_TEST_FEISHU_SECRET='fixture-secret';runtime.configure({feishu:{appId:'cli_fixture',appSecretEnv:'MATERIAL_TEST_FEISHU_SECRET',botOpenId:'ou_bot',tenantKey:'tenant',chats:[{chatId:'oc_group',type:'group',mode:'mentions'}],operator:{openId:'ou_alice'}}});}
-  runtime.configureCoordinator({assessor:{driver:'fixture-assessor'},workflowMode:'continuous'},{expectedRevision:0});
+  runtime.configureCoordinator({assessor:{driver:'fixture-assessor'},workflowMode:'continuous',...(routeExplicit?{routingMode:'explicit'}:{})},{expectedRevision:0});
   let store=new Store(join(projectStateDirectory(root),'state.sqlite'));
   const enqueue=value=>new CoordinationInbox(store).enqueue(value);
   t.after(async()=>{store.close();await runtime.stop();runtime.close();for(const value of new Set([root,source])){rmSync(value,{recursive:true,force:true});rmSync(projectStateDirectory(value),{recursive:true,force:true});}});
@@ -375,4 +375,28 @@ test('a withdrawn worker acknowledgement gives a neutral notice while the fresh 
   const replies=messages.filter(item=>item.kind==='reply'&&item.text===current);
   assert.equal(replies.length,1);assert.equal(replies[0].status,'sent');
   await f.runtime.flushNotifications();assert.equal(f.runtime.notifications().filter(item=>item.text===current).length,1);
+});
+
+for(const read of [false,true])test(`explicit routing ${read?'rejects changed disclosed material':'ignores unrelated material observation changes'}`,async t=>{
+ let f,target;f=fixture(t,{routeExplicit:async input=>{
+  assert.ok(!JSON.stringify(input.context).includes(secret));
+  if(read){const record=input.readContext({resource:'tickets',recordId:target});assert.ok(record.text.includes(secret));}
+  writeFileSync(join(f.source,'notes.md'),'changed material after routing started');
+  return {kind:'accept',triggerId:input.intent.triggerIds[0],ticketId:null,title:'Independent original work',reason:'Explicit request',read:null};
+ }});target=f.submit().id;await f.runtime.runNext();f.runtime.coordinate({id:'material-route',text:'A separate authorized request'});await f.runtime.runNext();
+ const event=f.runtime.coordinationStatus().events.find(item=>item.id==='material-route');
+ assert.equal(event.status,read?'pending':'completed');assert.equal(f.runtime.list().length,read?1:2);
+ if(read)assert.equal(event.failureKind,'stale');else{const other=f.runtime.list().find(item=>item.id!==target);assert.deepEqual(f.store.getMeta(`ticket:${other.id}`).materialContextSources??[],[]);}
+});
+
+test('routing result reasons retain material provenance and become unavailable with their observed content',async t=>{
+ let f,target;f=fixture(t,{routeExplicit:async input=>{
+  const record=input.readContext({resource:'tickets',recordId:target});assert.ok(record.text.includes(secret));
+  return {kind:'ignore',triggerId:input.intent.triggerIds[0],ticketId:null,title:null,reason:secret,read:null};
+ }});target=f.submit().id;await f.runtime.runNext();f.runtime.coordinate({id:'material-reason',text:'Inspect the existing state without creating work'});await f.runtime.runNext();
+ assert.ok(f.store.getMeta('material-event:material-reason').ticketIds.includes(target));
+ writeFileSync(join(f.source,'notes.md'),'changed after the completed route');
+ f.runtime.configureCoordinator({routingMode:'legacy'},{expectedRevision:f.runtime.coordinatorStatus().settings.revision});
+ let inspected=false;f.setCallback(input=>{inspected=true;const previous=input.context.recentEvents.find(event=>event.id==='material-reason');assert.equal(previous.materialState,'stale');assert.equal(previous.summary,undefined);assert.ok(!JSON.stringify(input.context).includes(secret));return {summary:'Earlier content is no longer current',actions:[]};});
+ f.runtime.coordinate({id:'inspect-reason',text:'What happened before?'});await f.runtime.runNext();assert.ok(inspected);
 });

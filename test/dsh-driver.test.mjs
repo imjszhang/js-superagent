@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { executeDshTurn, validateDshOptions, createDshSdkDriver, probeDsh, parseDshReport } from '../src/drivers/dsh.mjs';
 import { createProjectAgent } from './helpers/runtime-fixture.mjs';
+import {createDshAssessor} from '../src/harness/adapters/dsh-sdk.mjs';
 import { Store } from '../src/store.mjs';
 
 const fixtureOwners = new WeakSet();
@@ -496,4 +497,23 @@ for (const repair of ['same', 'drift', 'new-report']) test(`public retry checks 
   assert.equal(anchor.recoveryContinuation.sourceRunId, originalRun);
   if (repair !== 'drift') assert.equal(runtime.get(ticket.id).reports.at(-1).summary, repair === 'same' ? staged.summary : 'Verified replacement summary');
   assert.ok(f.pids.every(pid => !alive(pid)));
+});
+
+
+test('DSH accepts a timely result after slow protocol shutdown and still verifies all owned exits', async t => {
+  const f = fixture(t, "if(r.method==='shutdown')await new Promise(resolve=>setTimeout(resolve,1700));");
+  const deadlineAt = new Date(Date.now() + 1500).toISOString();
+  const result = await executeDshTurn(f.options, { ...f.input, deadlineAt });
+  assert.equal(JSON.parse(result.text).state, 'ready'); assert.ok(Date.now() > Date.parse(deadlineAt));
+  assert.ok(f.pids.every(pid => !alive(pid)));
+});
+
+test('DSH explicit routing returns the shared contract with all native tools disabled',async t=>{
+ const report={kind:'accept',triggerId:'original-route',ticketId:null,title:'Original request',reason:'Explicit authorized request',read:null};
+ const f=fixture(t,`if(r.method==='session/prompt'){answer({messageId:'input-1'});event('user/message',{id:'input-1'});event('assistant/message',{message:{content:[{type:'text',text:${JSON.stringify(JSON.stringify(report))}}]}});event('turn/end',{reason:{kind:'completed'}});continue;}`);
+ const assessor=createDshAssessor(f.options),result=await assessor.routeExplicit({...f.input,intent:{kind:'operator',eventId:'e',triggerIds:['original-route'],text:'Original request'},context:{version:1}});
+ assert.deepEqual(result,report);assert.equal(assessor.explicitRoutingVersion,1);
+ const patches=JSON.parse(readFileSync(join(stateDir(f.root),'harness','dsh',f.sessions[0].id,'profiles','sdk','cordis.patch.yml'),'utf8'));
+ for(const id of ['tool-fs','tool-fs-search','tool-bash','tool-jobs','tool-skill'])assert.equal(patches.find(p=>p.id===id).disabled,true);
+ assert.ok(f.pids.every(pid=>!alive(pid)));
 });

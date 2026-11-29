@@ -1,13 +1,14 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { createHarnessRegistry } from '../harness/registry.mjs';
 import { DEFAULT_DRIVER } from '../harness/builtin.mjs';
-import { runtimeOwner, registerChildOwner, inspectRuntimeOwner, isCurrentRuntimeOwner } from '../runtime-owner.mjs';
+import { runtimeOwner, registerChildOwner, inspectRuntimeOwner, isCurrentRuntimeOwner, sameRuntimeOwner } from '../runtime-owner.mjs';
 import { relative, isAbsolute } from 'node:path';
 import { normalizeVerificationProfile, runVerification, captureVerificationTree } from '../verification.mjs';
 import { validateWorkspace, inspectWorkspace } from '../workspaces.mjs';
 import { driverCapabilities, normalizeDriverReport } from './reports.mjs';
 import { normalizePreviewProfile, previewTtl, verifyOwnedPreview } from './preview.mjs';
 import { commandExecutionBinding } from './job-recovery.mjs';
+import { createExecutionBudget, ExecutionBudgetExhausted, EXECUTION_COMPLETED, EXECUTION_CONTINUING } from './execution-budget.mjs';
 
 const ACTIVE = new Set(['pending', 'running']);
 const ID = /^[A-Za-z\d._:-]{1,160}$/;
@@ -105,13 +106,44 @@ export function createManagedJobs(options, shared) {
     record.completion = { id: `job-completed:${record.id}${record.kind === 'agent' ? `:${record.turn ?? 1}` : ''}`, jobId: record.id, parent: { ...record.parent }, status, at: record.endedAt, deliveredAt: null };
     save(record); wake(record); return structuredClone(record);
   }
+  function armDeadline(state) {
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      if (state.controller.signal.aborted) return;
+      state.reason = 'timed-out';
+      state.controller.abort(state.executionBudget ? new ExecutionBudgetExhausted('child-execution') : undefined);
+    }, Math.max(1, Date.parse(state.record.deadlineAt) - Date.now()));
+  }
+  function continueChild(state) {
+    state.executionBudget.resume();
+    armDeadline(state);
+  }
+  async function awaitCommandRegistration(state) {
+    // Listening can precede the guardian's asynchronous PID/birth registration.
+    // Wait for its durable receipt, or the existing owner/deadline to stop us.
+    const signals = [signal, state.controller.signal].filter(Boolean);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = error => {
+        if (settled) return;
+        settled = true;
+        for (const item of signals) item.removeEventListener('abort', aborted);
+        if (error) reject(error); else resolve();
+      };
+      const aborted = () => finish(new Error(state.reason === 'timed-out'
+        ? 'Preview command budget is exhausted' : 'Preview command stopped before process ownership registration'));
+      for (const item of signals) item.addEventListener('abort', aborted, { once: true });
+      state.commandRegistration.then(() => finish());
+      if (signals.some(item => item.aborted)) aborted();
+    });
+  }
   async function runChildTurns(state) {
     const { record, profile, controller, launchParent } = state;
     while (state.pending.length) {
       const message = state.pending.shift();
       if (controller.signal.aborted) return complete(record, state.reason ?? 'cancelled');
       synchronous(assertActive);
-      if (Date.now() >= Date.parse(record.deadlineAt)) throw new Error('Child total time budget expired');
+      continueChild(state);
       if (record.turns.length >= profile.maxTurns) throw new Error('Child turn budget exhausted');
       if (!record.workspace) {
         const childWorkspace = await prepareChildWorkspace({ parent: structuredClone(launchParent), jobId: record.id, scope: structuredClone(record.scope), signal: controller.signal });
@@ -121,7 +153,9 @@ export function createManagedJobs(options, shared) {
         record.workspace = owned; save(record);
       }
       const owned = validateWorkspace({ projectRoot, workspace: record.workspace });
+      state.executionBudget.check('child-workspace');
       state.driver ??= await createChildDriver({ profileId: profile.id, parent: structuredClone(launchParent), scope: structuredClone(record.scope), signal: controller.signal });
+      state.executionBudget.check('child-driver-ready');
       const driver = state.driver;
       if (!driver || typeof driver.run !== 'function') throw new Error('Child driver is unavailable');
       if (record.turns.length && (!record.session || !driverCapabilities(driver).sessionResume)) throw new Error('Child Harness cannot continue this saved session');
@@ -139,7 +173,9 @@ export function createManagedJobs(options, shared) {
       let output;
       try {
         output = await driver.run({ projectRoot: owned.path, sourceProjectRoot: projectRoot, workspace: owned, runId, assignmentId: parent.assignmentId,
-          session: previousSession, signal: controller.signal, redactedEnvironmentKeys,
+          session: previousSession, signal: controller.signal, deadlineAt: record.deadlineAt, redactedEnvironmentKeys,
+          [EXECUTION_COMPLETED]: at => callback(() => { state.executionBudget.complete(at); clearTimeout(state.timer); }),
+          [EXECUTION_CONTINUING]: () => callback(() => continueChild(state)),
           ticket: { id: record.id, text: state.childText, scope: `${scope.instruction}\nAllowed change paths: ${record.scope.paths.join(', ')}\nTrusted child instruction: ${profile.instruction}`,
             messages: record.messages.filter(item => item.status === 'consumed' || item.id === message.id).map(item => ({ id: item.id, text: item.text, at: item.createdAt })),
             reports: record.turns.filter(item => item.report).map(item => item.report) },
@@ -153,6 +189,8 @@ export function createManagedJobs(options, shared) {
           jobProfiles: Object.values(profiles).map(item => ({ id: item.id, kind: item.kind, description: (item.kind === 'agent' ? item.instruction : `Trusted command profile ${item.id}, version ${item.version}. Start it with only {"profileId":"${item.id}"}; text and paths are rejected.`).slice(0, 2000) })) });
       } finally { await children.close(); }
       if (record.guardians.some(owner => !dead(owner))) throw new Error('Child process ownership has not settled; inspect before continuing');
+      if (state.executionBudget.completed) state.executionBudget.checkResult(state.executionBudget.finish(output), 'child-result');
+      else state.executionBudget.check('child-result');
       if (controller.signal.aborted) return complete(record, state.reason ?? 'cancelled');
       const report = normalizeDriverReport(output, { version: driverCapabilities(driver).reportVersion });
       const changes = inspectWorkspace({ projectRoot, workspace: owned }).changes;
@@ -167,6 +205,7 @@ export function createManagedJobs(options, shared) {
   }
   function childFailed(state, error) {
     const record = state.record, activeTurn = record.turns?.at(-1);
+    if (error?.code === 'EXECUTION_BUDGET_EXHAUSTED') state.reason ??= 'timed-out';
     if (activeTurn?.status === 'running') { activeTurn.status = 'inspection'; activeTurn.error = String(error.message ?? error).slice(0, 2000); }
     for (const item of record.messages ?? []) if (['queued','accepted'].includes(item.status)) item.status = 'inspection';
     state.pending.length = 0;
@@ -227,14 +266,17 @@ export function createManagedJobs(options, shared) {
         scope: { instruction: scope.instruction, paths: childPaths }, status: 'pending', createdAt: now(),
         deadlineAt: new Date(Math.min(deadline, Date.now() + profile.timeoutMs)).toISOString(), owner: runtimeOwner(), guardians: [] };
       save(record); local.add(id);
-      const state = { controller, record, children: null, done: undefined, reason: undefined, profile, launchParent, childText, pending: [] };
+      let settleCommandRegistration;
+      const commandRegistration = profile.kind === 'command' ? new Promise(resolve => { settleCommandRegistration = resolve; }) : null;
+      const state = { controller, record, children: null, done: undefined, reason: undefined, profile, launchParent, childText, pending: [], commandRegistration, settleCommandRegistration };
       ledger.active.set(id, state);
       if (profile.kind === 'agent') {
+        state.executionBudget = createExecutionBudget({ deadlineAt: record.deadlineAt, signal: controller.signal });
         ledger.children.set(id, state); record.turns = []; record.maxTurns = profile.maxTurns;
         const message = { id: requestId ?? `initial:${id}`, text: childText, status: 'queued', createdAt: now() };
         record.messages = [message]; state.pending.push(message); save(record);
       }
-      state.timer = setTimeout(() => { state.reason = 'timed-out'; controller.abort(); }, Math.max(1, Date.parse(record.deadlineAt) - Date.now()));
+      armDeadline(state);
       state.done = Promise.resolve().then(async () => {
         if (controller.signal.aborted) return complete(record, state.reason ?? 'cancelled');
         record.status = 'running'; record.startedAt = now(); save(record);
@@ -249,6 +291,7 @@ export function createManagedJobs(options, shared) {
                 record.execution = value;
                 for (const pid of [value.pid, value.childPid].filter(Number.isSafeInteger)) registerChildOwner(record.guardians,pid);
                 save(record);
+                if (Number.isSafeInteger(value.childPid)) state.settleCommandRegistration();
               } });
             return complete(record, state.reason ?? (result.status === 'passed' ? 'completed' : result.status), { result });
           }
@@ -257,7 +300,7 @@ export function createManagedJobs(options, shared) {
           if (record.kind === 'agent') return childFailed(state, error);
           return complete(record, state.reason ?? (controller.signal.aborted ? 'cancelled' : 'failed'), { error: String(error.message ?? error).slice(0, 2000) });
         }
-      }).finally(() => { clearTimeout(state.timer); clearTimeout(state.previewTimer); ledger.active.delete(id); });
+      }).finally(() => { state.settleCommandRegistration?.(); clearTimeout(state.timer); clearTimeout(state.previewTimer); ledger.active.delete(id); });
       // Durable state remains authoritative even if a caller chooses not to await this handle.
       state.done.catch(() => {});
       return { id, done: state.done };
@@ -282,7 +325,7 @@ export function createManagedJobs(options, shared) {
       if (!ledger.active.has(id)) {
         record.status = 'pending'; delete record.endedAt; delete record.completion; save(record);
         ledger.active.set(id, state);
-        state.timer = setTimeout(() => { state.reason = 'timed-out'; state.controller.abort(); }, Math.max(1, Date.parse(record.deadlineAt) - Date.now()));
+        armDeadline(state);
         state.done = Promise.resolve().then(() => runChildTurns(state)).catch(error => childFailed(state, error))
           .finally(() => { clearTimeout(state.timer); ledger.active.delete(id); });
         state.done.catch(() => {});
@@ -357,10 +400,22 @@ export function createManagedJobs(options, shared) {
       if (!state || record.kind !== 'command' || !profile?.preview || !ACTIVE.has(record.status)) throw new Error('Preview requires a running command with a trusted preview profile');
       const ttl = previewTtl(ttlMs ?? Math.min(profile.preview.ttlMs, ledger.limits.maxDurationMs));
       if (ttl > ledger.limits.maxDurationMs) throw new Error('Preview TTL exceeds the configured duration limit');
-      const checked = await verifyOwnedPreview({ url: profile.preview.url, commandPid: record.execution?.childPid, signal: state.controller.signal });
-      if (closed || signal?.aborted || state.controller.signal.aborted || !ledger.active.has(id) || !ACTIVE.has(state.record.status)) throw new Error('Preview command ended during verification');
-      synchronous(assertActive);
-      if (!state.executionControl || Date.parse(state.record.deadlineAt) <= Date.now()) throw new Error('Preview command budget is exhausted');
+      await awaitCommandRegistration(state);
+      const current = () => {
+        synchronous(assertActive);
+        const value = get(id);
+        if (closed || signal?.aborted || state.controller.signal.aborted || ledger.active.get(id) !== state ||
+            value.token !== state.record.token || !ACTIVE.has(value.status)) throw new Error('Preview command ended during verification');
+        if (!state.executionControl || Date.parse(value.deadlineAt) <= Date.now()) throw new Error('Preview command budget is exhausted');
+        return value;
+      };
+      const registered = current(), commandPid = registered.execution?.childPid;
+      const owner = registered.guardians.findLast(value => value.pid === commandPid);
+      if (inspectRuntimeOwner(owner) !== 'alive') throw new Error('Preview command has no verifiable process owner');
+      const checked = await verifyOwnedPreview({ url: profile.preview.url, commandPid, signal: state.controller.signal });
+      const after = current();
+      if (after.execution?.childPid !== commandPid || !sameRuntimeOwner(owner, after.guardians.findLast(value => value.pid === commandPid)) ||
+          inspectRuntimeOwner(owner) !== 'alive') throw new Error('Preview process ownership changed during verification');
       const expiresAt = new Date(Date.now() + ttl).toISOString();
       state.executionControl.setDeadline(Date.parse(expiresAt));
       clearTimeout(state.timer); state.record.deadlineAt = expiresAt;

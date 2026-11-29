@@ -21,6 +21,12 @@ export function openSupervisedProcess({ label, executable, args, cwd, env, signa
     if (!Number.isFinite(deadline) || deadline <= Date.now() || deadline > Date.now() + 86400000) throw new Error(`Invalid ${label} owner deadline`);
     clearTimeout(timer); timer = setTimeout(() => abort(new Error(`${label} execution timed out`)), Math.max(1,deadline-Date.now()));
   };
+  const beginCleanup = () => {
+    clearTimeout(timer);
+    // A timely native result ends execution, not ownership. Bound its graceful
+    // shutdown separately, then still await the guardian's verified exit.
+    timer = setTimeout(() => abort(Object.assign(new Error(`${label} cleanup timed out`), { code: 'NATIVE_CLEANUP_TIMEOUT' })), killGraceMs + 10_000);
+  };
   setDeadline(Date.now()+timeoutMs);
   let currentSignal = signal;
   currentSignal?.addEventListener('abort', cancel, { once: true });
@@ -51,25 +57,32 @@ export function openSupervisedProcess({ label, executable, args, cwd, env, signa
         send({ type: 'start', executable, args, cwd, killGraceMs });
       } catch (error) { abort(error); }
     }
+    if (message.type === 'tree' && tree) {
+      try { tree.importSnapshot(message.ownership); } catch (error) { abort(error); }
+      return;
+    }
     if (message.type === 'child') {
       if (!Number.isSafeInteger(message.pid) || message.pid <= 1) { abort(new Error(`Invalid ${label} process identity`)); return; }
-      tree = new PosixProcessTree(message.pid);
       try {
+        tree = new PosixProcessTree(message.pid, { snapshot: message.ownership });
+        if (!message.ownership || !tree.rootBirth) throw new Error('Missing native process ownership');
         registerProcess(message.pid);
         if (!failure) { send({ type: 'ack-child' }); readyResolve(); }
       } catch (error) { abort(error); }
     }
   });
   const closed = new Promise(resolve => {
+    let guardianClosed = false, fallbackDone = false;
+    const finish = () => { if (guardianClosed && (!fallback || fallbackDone)) resolve(); };
     child.once('error', error => { failure ??= new Error(`${label} guardian failed: ${error.code ?? 'SPAWN'}`); readyReject(failure); });
     child.once('exit', () => {
       if (!outcome) {
         failure ??= new Error(`${label} guardian exited without cleanup acknowledgement`); readyReject(failure);
         fallback = (async () => { await tree?.stop(killGraceMs); child.stdout.destroy(); child.stderr.destroy(); })();
-        fallback.then(resolve, error => { failure ??= error; resolve(); });
+        fallback.then(() => { fallbackDone = true; finish(); }, error => { failure ??= error; fallbackDone = true; finish(); });
       }
     });
-    child.once('close', () => { if (!fallback) resolve(); });
+    child.once('close', () => { guardianClosed = true; finish(); });
   }).then(() => {
     clearTimeout(timer); currentSignal?.removeEventListener('abort', cancel); streams.forEach(finish => finish());
     readyReject(failure ?? new Error(`${label} process closed before ready`));
@@ -82,7 +95,7 @@ export function openSupervisedProcess({ label, executable, args, cwd, env, signa
   });
   closed.catch(() => {});
   if (signal?.aborted) cancel();
-  return { ready, closed, abort, setDeadline, setSignal(next) { currentSignal?.removeEventListener('abort', cancel); currentSignal = next; currentSignal?.addEventListener('abort', cancel, { once: true }); if (currentSignal?.aborted) cancel(); }, write(value) {
+  return { ready, closed, abort, setDeadline, beginCleanup, setSignal(next) { currentSignal?.removeEventListener('abort', cancel); currentSignal = next; currentSignal?.addEventListener('abort', cancel, { once: true }); if (currentSignal?.aborted) cancel(); }, write(value) {
     if (failure || outcome) throw new Error(`${label} process is not writable`);
     const data = JSON.stringify(value) + '\n'; if (Buffer.byteLength(data) > 1024 * 1024) throw new Error(`${label} input exceeds 1 MiB`);
     send({ type: 'write', data });
