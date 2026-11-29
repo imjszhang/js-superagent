@@ -12,6 +12,8 @@ The scheduler changes are generic runtime behavior. The core provenance remains 
 
 Targeted validation passed: 16 event/notification tests, 46 assessment-refresh tests, 15 Store tests, 19 Effects/owner tests, and 26 coordination/control tests. Full release checks and clean package integration are also required before publication; the release workflow and retained manifest identify the exact published source.
 
+The Store/Effects compatibility group (`storage`, `store-queries`, `effects`) passed 29/29 on both the minimum supported Node 22.13.0 and Node 24.22.1. This includes NUL-containing metadata keys: SQL prefix results still apply literal matching to the strings returned by SQLite, preserving the earlier API behavior on Node 22.
+
 ## Empty runtime observation
 
 An isolated empty project was measured sequentially for approximately five seconds on Node 24.22.1. Both versions used their default `start()` settings, a registered fixture Harness, and no source, channel or model calls. Initialization, preparation and shutdown were excluded; start was included. Baseline source was `40ea4e0` (the startup-timeout patch without scheduling changes).

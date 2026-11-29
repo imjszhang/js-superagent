@@ -213,6 +213,9 @@ export class Store {
       rows = end === null
         ? this.db.prepare('SELECT key, data FROM kv WHERE key >= ? COLLATE BINARY ORDER BY rowid').all(prefix)
         : this.db.prepare('SELECT key, data FROM kv WHERE key >= ? COLLATE BINARY AND key < ? COLLATE BINARY ORDER BY rowid').all(prefix, end);
+      // Node 22's SQLite binding truncates returned TEXT at NUL. Preserve the
+      // original literal-prefix behavior for the keys actually exposed to JS.
+      rows = rows.filter(row => row.key.startsWith(prefix));
     }
     return rows.map(row => ({ key: row.key, value: JSON.parse(row.data) }));
   }
