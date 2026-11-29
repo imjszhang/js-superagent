@@ -4,7 +4,7 @@
 
 支持通过注册表接入 Codex、DSH 和 Cursor 等执行端。状态保存在项目独立的 SQLite 数据库中；初始化不会自动启动执行或后台服务。
 
-当前版本 **0.15.0-alpha.20** 已于 2026-11-29 发布到 npm `alpha` 渠道，增加独立的执行端启动超时和提交后事件唤醒，减少空闲轮询的状态扫描与写入，见[调度验证](docs/scheduling-validation.md)和[正式发布记录](docs/releasing.md#0150-alpha20-publication)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。发布不会自动升级已部署项目或改变业务队列的处理间隔。
+当前版本 **0.15.0-alpha.20** 已于 2026-11-29 发布到 npm `alpha` 渠道，为 Codex 的 `thread/start` 和 `thread/resume` 请求增加独立启动超时，并通过提交后事件唤醒减少空闲轮询的状态扫描与写入，见[调度验证](docs/scheduling-validation.md)和[正式发布记录](docs/releasing.md#0150-alpha20-publication)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。发布不会自动升级已部署项目或改变业务队列的处理间隔。
 
 ```bash
 git clone https://github.com/imjszhang/js-superagent.git

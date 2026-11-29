@@ -2,7 +2,7 @@
 
 ## Current status
 
-Version `0.15.0-alpha.20` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. Its separate execution-startup timeout and scheduling changes are described in [the changelog](../CHANGELOG.md) and [scheduling validation](scheduling-validation.md). The [publication record below](#0150-alpha20-publication) identifies the source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
+Version `0.15.0-alpha.20` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. Its separate startup timeout for Codex `thread/start` and `thread/resume` requests and its scheduling changes are described in [the changelog](../CHANGELOG.md) and [scheduling validation](scheduling-validation.md). The [publication record below](#0150-alpha20-publication) identifies the source, workflow, archive and verification evidence. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
 The first standalone release is `0.14.0-alpha.0`, intended for the `alpha` dist-tag. It is not a stable 1.0 release. The original implementation's version is retained rather than resetting history. The project is MIT-licensed; bundled upstream MIT notices must remain in every package.
 
@@ -34,7 +34,7 @@ All subsequent npm releases must use GitHub trusted publishing. Do not run local
 The release path is `.github/workflows/publish.yml` in `imjszhang/js-superagent`. It is explicitly dispatched on `main` with the expected package version:
 
 ```bash
-gh workflow run publish.yml --ref main -f version=<new-unpublished-version>
+gh workflow run publish.yml --ref main -f version='<new-unpublished-version>'
 ```
 
 Merge the version, changelog and implementation first. The workflow publishes only its own `GITHUB_SHA`, and the input must match that commit's package and lock version. Do not change checkout to an arbitrary tag or ref: npm provenance uses the workflow's original SHA/ref. Ordinary pushes, PRs and CI checks do not publish.
@@ -121,6 +121,6 @@ Validation was kept separate by scope:
 - The publishing workflow passed **1,811 Node tests**, **154 core tests**, **154 SQLite tests**, build/declaration checks, upstream provenance and clean-package checks on Node 24.
 - The Store/Effects group passed **29/29** on the minimum supported Node **22.13.0**, including returned-key matching for embedded NUL characters. The same group passed on Node 24. This focused minimum-Node runtime check does not claim that the full runtime suite ran on Node 22.
 - The generic `js-superagent-skill` consumer passed **59/59**, including standard binding, actual `js-longrun@0.2.0-alpha.4` peer resolution, host references/facts and custom Harness execution/resume. After publication, [skill CI](https://github.com/imjszhang/js-superagent-skill/actions/runs/46220504900) installed the exact registry packages and passed all **59/59** on Node 22.13.0 with no skips. The generic suite does not import Collector business code.
-- The independent Collector acceptance passed **151/151** against the final candidate's identical bytes, including both native component contracts. Core collection was also checked without the skill or automation packages. These isolated checks do not establish live model execution, transcription, Flomo delivery or Feishu batch notification; deployment and real business acceptance remain consumer-owned records.
+- The independent Collector acceptance passed **151/151** against the final candidate's identical bytes, including component contract tests. Core collection was also checked without the skill or automation packages. These isolated checks do not establish live model execution, transcription, Flomo delivery or Feishu batch notification; deployment and real business acceptance remain consumer-owned records.
 
 Local filesystem-observer checks failed on both the candidate and its baseline on one host; the full release CI passed those checks. That host observation is retained as a local validation limit, not a failed publication or a claim that every local test passed. Scheduling behavior and bounded performance observations are detailed in [scheduling validation](scheduling-validation.md).
