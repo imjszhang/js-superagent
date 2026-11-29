@@ -32,10 +32,17 @@ async function until(fn, ms = 5000) { const deadline = Date.now() + ms; while (!
 function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
 
 test('trusted background command persists intent and completion, wakes once and releases wait capacity', async t => {
-  const f = fixture(t), manager = f.manager(); t.after(() => manager.close());
+  const f = fixture(t), release = join(f.root, 'release-check');
+  // This case asserts two observed process identities. Keep the command alive
+  // until registration rather than racing an instantaneous console-only child.
+  f.options.profiles.check.args = ['-e', `const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);console.log('checked');}},5);`];
+  const manager = f.manager(); t.after(() => manager.close());
   const handle = manager.launch({ profileId: 'check' });
   assert.equal(manager.get(handle.id).status, 'pending');
-  const result = await manager.wait(handle.id);
+  const waiting = manager.wait(handle.id);
+  await until(() => manager.get(handle.id).guardians.length >= 2);
+  writeFileSync(release, 'registered');
+  const result = await waiting;
   assert.equal(result.status, 'completed'); assert.equal(result.result.exitCode, 0);
   assert.ok(result.guardians.length >= 2); assert.ok(result.guardians.every(owner => !alive(owner.pid)));
   assert.ok(result.guardians.every(owner => owner.identityVersion === 2 && owner.birth));
