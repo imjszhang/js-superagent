@@ -2,6 +2,7 @@
 // fixture inputs is test-only; the published runtime accepts only the v2 contract.
 export * from '../../src/index.mjs';
 import { createProjectAgent as createRuntime, createHarnessRegistry } from '../../src/index.mjs';
+import { EXECUTION_TIMEOUT_MS } from '../../src/runtime/execution-budget.mjs';
 import { MACHINE_DEPENDENCIES } from '../../src/runtime/machine-guard.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,7 @@ export function createProjectAgent({ driver, assessor, harnessRegistry, ...optio
   if (!driver && !assessor) return createRuntime({ ...options, harnessRegistry });
   const registry = harnessRegistry ?? createHarnessRegistry();
   if (driver) registry.register({ id: 'fixture', version: '1', roles: ['worker', 'child'], validate: value => value,
-    createDriver: () => ({ ...driver, reportVersion: 2, capabilities: { ...driver.capabilities, reportVersion: 2 },
+    createDriver: () => ({ [EXECUTION_TIMEOUT_MS]:60_000, ...driver, reportVersion: 2, capabilities: { ...driver.capabilities, reportVersion: 2 },
       async run(input) {
         const result = await driver.run(input);
         if (result?.version === 2) return result;

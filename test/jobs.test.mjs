@@ -26,7 +26,7 @@ function fixture(t, overrides = {}) {
     prepareChildWorkspace: ({ jobId }) => prepareWorkspace({ projectRoot: root, ticketId: `child-${jobId}`, config: { mode: 'copy' }, persist() {} }),
     createChildDriver: () => ({ async run({ projectRoot }) { writeFileSync(join(projectRoot, 'example.txt'), 'child change'); return { version: 2, state: 'ready', summary: 'Changed example.txt', artifacts: ['example.txt'] }; } }),
     ...overrides };
-  return { root, workspace, options, records, wakes, slots, controller, manager: () => createManagedJobs(options) };
+  return { root, workspace, options, records, wakes, slots, controller, manager: () => { const manager = createManagedJobs(options); manager.forTurn({ runId: options.parent.runId }).bindExecution({ deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: controller.signal }); return manager; } };
 }
 async function until(fn, ms = 5000) { const deadline = Date.now() + ms; while (!fn()) { if (Date.now() >= deadline) throw new Error('Condition timed out'); await new Promise(resolve => setTimeout(resolve, 10)); } }
 function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
@@ -142,8 +142,9 @@ test('parent cancellation and human handoff stop owned jobs before releasing the
 });
 
 test('timeout is distinct and completion wakes can be durably retried', async t => {
-  const f = fixture(t, { limits: { maxDurationMs: 200 }, wakeParent() { throw new Error('local notification store unavailable'); } });
+  const f = fixture(t, { wakeParent() { throw new Error('local notification store unavailable'); } });
   f.options.profiles.check.args = ['-e', 'setInterval(() => {}, 1000)'];
+  f.options.profiles.check.timeoutMs = 200;
   const manager = f.manager(); t.after(() => manager.close());
   const result = await manager.launch({ profileId: 'check' }).done;
   assert.equal(result.status, 'timed-out'); assert.equal(result.completion.deliveredAt, null);
@@ -193,7 +194,8 @@ test('managed job configuration is JSON-only, explicit about paths, and normaliz
   const raw = { paths: ['src'], profiles: { worker: { kind: 'agent', version: '1', instruction: 'Only edit src', paths: ['src'] } }, childExecution: { driver: 'codex-app-server', enableManagedJobs: true } };
   const normalized = normalizeManagedJobsSettings(raw);
   assert.deepEqual(normalizeManagedJobsSettings(normalized), normalized);
-  assert.equal(normalized.limits.maxDurationMs, 30 * 60 * 1000);
+  assert.equal(normalized.limits.backgroundTimeoutMs, 30 * 60 * 1000);
+  assert.equal(normalized.limits.maxPreviewTtlMs, 30 * 60 * 1000);
   assert.throws(() => normalizeManagedJobsSettings({ profiles: raw.profiles }), /paths/);
   assert.throws(() => normalizeManagedJobsSettings({ ...raw, childExecution: { driver: 'codex', enableManagedJobs: true } }), /app-server/);
 });

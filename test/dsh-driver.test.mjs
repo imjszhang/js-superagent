@@ -74,7 +74,7 @@ test('runtime narrows DSH managed tools per ticket without enabling project-disa
     for(const managedJobs of [false,true]){
       const ticket=runtime.submit({text:'Verify a bounded task',managedJobs});
       await runtime.runNext();
-      assert.equal(runtime.get(ticket.id).status,'completed');
+      assert.equal(runtime.get(ticket.id).status,'completed',JSON.stringify(runtime.getDetailed(ticket.id)));
       const expected=enableManagedJobs&&managedJobs,session=runtime.getSession(ticket.id);
       assert.equal(runtime.sessionStatus(ticket.id).execution.enableManagedJobs,expected);
       assert.equal(binding(session.id).managedJobs,expected);
@@ -98,7 +98,7 @@ test('runtime retries a legacy pre-session DSH failure using the ticket grant',a
   assert.ok(stored(ticket.id).harnessBinding);
   stored(ticket.id,meta=>{meta.managedJobs=false;});
   runtime.retry(ticket.id);await runtime.runNext();
-  assert.equal(runtime.get(ticket.id).status,'completed');
+  assert.equal(runtime.get(ticket.id).status,'completed',JSON.stringify(runtime.getDetailed(ticket.id)));
   assert.equal(stored(ticket.id).executionConfig.enableManagedJobs,false);
   assert.equal(binding(runtime.getSession(ticket.id).id).managedJobs,false);
 });
@@ -126,7 +126,7 @@ for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-rc.5']) test(`DSH ${nativeVers
   runtime.close();runtime=open();runtime.retry(ticket.id);
   assert.equal(stored(ticket.id).recovery.status,'inspect');
   await runtime.runNext();
-  assert.equal(runtime.get(ticket.id).status,'completed');
+  assert.equal(runtime.get(ticket.id).status,'completed',JSON.stringify(runtime.getDetailed(ticket.id)));
   assert.equal(stored(ticket.id).recovery.status,'completed');
   assert.equal(stored(ticket.id).recovery.evidence.code,'HISTORY_VERIFIED');
   assert.deepEqual(runtime.getSession(ticket.id),session);
@@ -469,7 +469,7 @@ for (const repair of ['same', 'drift', 'new-report']) test(`public retry checks 
       const args=existed?{...${JSON.stringify(staged)},question:'New authorized question',summary:'Verified replacement summary'}:${JSON.stringify(staged)};
       const bridge=JSON.parse(process.env.JS_SUPERAGENT_DSH_BRIDGE),callId=existed?'replacement-report':'original-report';
       record('tool/call',{turn,callId,name:'js_superagent_report',arguments:JSON.stringify(args)});
-      const response=await fetch(bridge.url,{method:'POST',headers:{authorization:'Bearer '+bridge.token,'content-type':'application/json'},body:JSON.stringify({sessionId:sid,callId,name:'js_superagent_report',arguments:args})});
+      const response=await fetch(bridge.url,{method:'POST',headers:{authorization:'Bearer '+bridge.token,'content-type':'application/json'},body:JSON.stringify({sessionId:sid,runToken:bridge.runToken,callId,name:'js_superagent_report',arguments:args})});
       const result=await response.json();if(!response.ok||result.accepted!==true)throw Error('Fixture report rejected: '+JSON.stringify(result));
       record('tool/result',{turn,message:{toolCallId:callId,isError:false,content:[{type:'text',text:JSON.stringify(result)}]}});
     }

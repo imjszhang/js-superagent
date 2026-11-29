@@ -50,9 +50,10 @@ async function fixture(t, { code, timeoutMs = 10_000, save } = {}) {
     profiles: { preview: { kind: 'command', version: '1', command: process.execPath,
       args: ['-e', code ?? `require('http').createServer((request, response) => response.end('owned')).listen(${port}, '127.0.0.1')`],
       timeoutMs, environment: 'host', allowHostExecution: true, preview: { url, ttlMs: 1000 } } },
-    limits: { maxDurationMs: 10_000 },
+    limits: { maxPreviewTtlMs: 10_000 },
     journal: { list: () => [...records.values()].map(value => structuredClone(value)), save(value) { save?.(value); records.set(value.id, structuredClone(value)); } },
     wakeParent() {}, assertActive() { if (!state.allowed) throw new Error('Preview authority revoked'); } });
+  manager.forTurn({ runId: 'parent' }).bindExecution({ deadlineAt: new Date(Date.now() + 60_000).toISOString() });
   t.after(async () => { await manager.close(); rmSync(root, { recursive: true, force: true }); });
   return { manager, state, url };
 }

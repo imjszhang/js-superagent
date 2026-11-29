@@ -74,7 +74,7 @@ function stoppedFacts(root) { return stoppedDatabaseFacts(dbPath(root)); }
 function stoppedDatabaseFacts(database) {
   if (!existsSync(database)) return { owners: [], blockers: [] };
   const facts = inspectDatabase(database), blockers = facts.owners.filter(owner => owner.state !== 'dead').map(owner => ({ code: 'PROJECT_EXECUTION_ACTIVE', resource: owner.name }));
-  if (facts.schemaVersion > 16) blockers.push({ code: 'PROJECT_MAINTENANCE_SCHEMA', resource: database });
+  if (facts.schemaVersion > 17) blockers.push({ code: 'PROJECT_MAINTENANCE_SCHEMA', resource: database });
   readDb(database, db => {
     for (const row of rows(db, 'managed-job:')) if (['pending', 'running'].includes(row.value.status)) blockers.push({ code: 'PROJECT_JOB_UNSETTLED', resource: row.key });
     if (table(db, 'receipts')) for (const row of db.prepare("SELECT id,data,status FROM receipts WHERE status<>'sent'").all()) {

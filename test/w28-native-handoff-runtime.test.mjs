@@ -40,7 +40,7 @@ async function childOwner() {
   return { child, closed, output: () => output, async close() { if (alive(child.pid)) child.kill('SIGTERM'); await closed; } };
 }
 function record(input, guardianPid, deadlineAt) {
-  return validateNativeHandoff({ version: 1, id: `lease-${input.runId}`, driver: 'dsh-sdk', nativeVersion: '0.2.2-alpha.2',
+  return validateNativeHandoff({ version: 2, phase: 'background', backgroundStartedAt: new Date(Date.now()-1).toISOString(), id: `lease-${input.runId}`, driver: 'dsh-sdk', nativeVersion: '0.2.2-alpha.2',
     ticketId: input.ticket.id, assignmentId: input.assignmentId, originRunId: input.runId,
     session: { driver: 'dsh-sdk', id: 'fixture-session' }, cwd: input.projectRoot, configDigest: 'a'.repeat(64),
     deadlineAt, guardianPids: [guardianPid], jobIds: ['native-job-1'],

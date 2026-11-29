@@ -104,7 +104,7 @@ app-server 的 dynamicTools 属于实验性协议，当前验证版本见验收�
     "check":{"kind":"command","id":"check","version":"1","command":"npm","args":["test"],"environment":"host","allowHostExecution":true},
     "helper":{"kind":"agent","version":"1","instruction":"只处理委托范围并给出验证证据","paths":["src"]}
   },
-  "limits":{"maxJobs":8,"maxActive":2,"maxDepth":2,"maxDurationMs":1800000},
+  "limits":{"maxJobs":8,"maxActive":2,"maxDepth":2,"backgroundTimeoutMs":1800000,"maxPreviewTtlMs":1800000},
   "childExecution":{"driver":"codex-app-server"}
 }
 ```

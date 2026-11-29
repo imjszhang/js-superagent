@@ -36,7 +36,7 @@ export function openProjectObserver({ projectRoot } = {}) {
   }
   function databaseIdentity() {
     const schema = Number(store.db.prepare('PRAGMA user_version').get().user_version);
-    if (![14, 15, 16].includes(schema)) throw fail('PROJECT_STATE_UNSUPPORTED', `Observation requires supported state schema 14, 15 or 16; found ${schema}`);
+    if (![14, 15, 16, 17].includes(schema)) throw fail('PROJECT_STATE_UNSUPPORTED', `Observation requires supported state schema 14, 15, 16 or 17; found ${schema}`);
     const saved = store.getMeta('instance:identity');
     if (!saved || saved.instanceId !== pinned.identity.instanceId || saved.stateId !== pinned.identity.stateId)
       throw fail('PROJECT_IDENTITY_CONFLICT', 'State database does not belong to the project instance');
@@ -85,6 +85,7 @@ export function openProjectObserver({ projectRoot } = {}) {
     projectRoot: root, projectId: pinned.identity.projectId, identity: Object.freeze(structuredClone(pinned.identity)),
     capabilities: projectObserverCapabilities,
     assertCurrent,
+    readJobsSettings: () => read(() => structuredClone(store.getMeta('jobs:settings') ?? {revision:0,settings:null})),
     readTicket: id => read(() => readTicketObservation(store, id)),
     findTicketsByHostReferences(references) {
       if (!Array.isArray(references) || references.length > 1000) throw new TypeError('Expected at most 1000 host references');

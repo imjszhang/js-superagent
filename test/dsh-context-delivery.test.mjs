@@ -52,7 +52,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (businessReport) {
       const connection = JSON.parse(process.env.JS_SUPERAGENT_DSH_BRIDGE);
       const response = await fetch(connection.url, { method: 'POST', headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: sid, callId: 'report-before-final', name: 'js_superagent_report',
+        body: JSON.stringify({ sessionId: sid, runToken: connection.runToken, callId: 'report-before-final', name: 'js_superagent_report',
           arguments: { state: report.state, summary, question: null, artifacts: [], answers: report.answers } }) });
       writeFileSync('bridge-result.json', JSON.stringify({ status: response.status, body: await response.json(), answers: report.answers }));
     }

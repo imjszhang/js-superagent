@@ -1,4 +1,4 @@
-import { createExecutionBudget } from './runtime/execution-budget.mjs';
+import { createExecutionBudget, EXECUTION_SCOPE } from './runtime/execution-budget.mjs';
 import { routingDigest, routingConflict, routingDenied, validateExplicitRoute } from './runtime/explicit-routing.mjs';
 import { runtimeOwner, childOwners, registerChildOwner, inspectRuntimeOwner, sameRuntimeOwner, isCurrentRuntimeOwner, nativeGuardianOwners } from './runtime-owner.mjs';
 import {createAssessmentRecordView, ASSESSMENT_CONTEXT_UNAVAILABLE} from './runtime/assessment-records.mjs';
@@ -350,7 +350,8 @@ export class ProjectRuntime {
         }},
         {id:'project-materials-v14',from:14,to:15,up(db){
           db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.15.0-alpha.0'));
-        }},{id:'explicit-routing-v1',from:15,to:16,up(db){db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.16.0-alpha.0'));}}],
+        }},{id:'explicit-routing-v1',from:15,to:16,up(db){db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.16.0-alpha.0'));}},
+        {id:'phased-job-lifecycle',from:16,to:17,up(db){db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.17.0-alpha.0'));}}],
       assertStopped:()=>!this.#loop && !this.#busy && !this.#executions().length });
   }
   #blocksExecutionAcquisition(name) {
@@ -358,8 +359,9 @@ export class ProjectRuntime {
     // recorded until they exit; recovery refuses new work without treating them as a second execution.
     return !(name.endsWith(':sync-lock') || name.startsWith('effect:github-webhook:') || name.startsWith('managed-job:'));
   }
-  #prepareMachine({adoptLegacy=false,targetSchema=14}={}) {
+  #prepareMachine({adoptLegacy=false,targetSchema=17}={}) {
     this.#db(); this.#machine.writable();
+    if(!adoptLegacy && this.getJobsSettings().settings) normalizeManagedJobsSettings(this.getJobsSettings().settings, {harnessRegistry:this.#harnessRegistry});
     if(!inspectProjectIdentity(this.projectRoot,this.projectId).initialized && !adoptLegacy)throw Object.assign(new Error('Run upgrade on the stopped legacy project before enabling multi-project execution'),{code:'PROJECT_IDENTITY_ADOPTION_REQUIRED'});
     const databasePath=join(projectStateDirectory(this.projectRoot),'state.sqlite');
     const liveOwners=()=>inspectDatabase(databasePath).owners.filter(owner=>owner.state!=='dead');
@@ -2850,7 +2852,7 @@ export class ProjectRuntime {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== before.revision) throw new Error('Managed jobs revision conflict');
     if (this.#loopActive() || this.#loop || this.#executions().length) throw new Error('Stop work before configuring managed jobs');
     normalized.childExecution.adapterVersion ??= this.#harnessRegistry.describeExecution(normalized.childExecution,{role:'child'}).adapter.version;
-    this.#advanceSchema(5);
+    this.#advanceSchema(17);
     return this.#db().atomic(()=>{
       if(this.#loopActive()||this.#loop||this.#executions().length) throw new Error('Stop work before configuring managed jobs');
       const previous=this.getJobsSettings(); if(!Number.isSafeInteger(expectedRevision)||expectedRevision!==previous.revision)throw new Error('Managed jobs revision conflict');
@@ -2900,7 +2902,7 @@ export class ProjectRuntime {
     if(!['renew','close'].includes(action))throw new Error('Native preview action must be renew or close');
     if(action==='close'){await this.#closeNative(entry,'human-preview-close');return this.#store.getMeta(`native-handoff:${leaseId}`);}
     if(this.#stopping||this.isPaused()||domain.ended||!this.#policy().revalidate(domain.mandate)||meta.driverSession?.id!==entry.record.session.id)throw new Error('Native preview is no longer authorized');
-    const limit=this.getJobsSettings().settings?.limits?.maxDurationMs;
+    const limit=this.getJobsSettings().settings?.limits?.maxPreviewTtlMs;
     if(ttlMs!==undefined && limit && ttlMs>limit)throw new Error('Preview renewal exceeds the configured duration limit');
     const original=structuredClone(entry.record);
     const next=this.#harnessRegistry.validateLease(await entry.control.renewPreview({jobId,ttlMs:ttlMs??Math.min(limit??1800000,1800000)}));
@@ -4930,7 +4932,7 @@ export class ProjectRuntime {
   getSession(id) { const session = this.#meta(id).driverSession; return session ? driverSession(session) : null; }
   getDomainTicket(id) { return this.#db().tickets.get(this.#meta(id).domainId); }
   notifications() { this.#db(); return this.#outbox.list(); }
-  upgradeRuntime() { this.#prepareMachine({adoptLegacy:true,targetSchema:15}); this.#machine.coordinator.register({adoptLegacy:true}); return {schemaVersion:15, coordination:this.machineStatus()}; }
+  upgradeRuntime() { this.#prepareMachine({adoptLegacy:true,targetSchema:17}); this.#machine.coordinator.register({adoptLegacy:true}); return {schemaVersion:17, coordination:this.machineStatus()}; }
   isPaused() { return !!this.#db().getMeta('runtime:pause')?.paused; }
   pause(reason = 'Explicit operator pause') {
     nonempty(reason, 'reason');
@@ -5620,6 +5622,11 @@ export class ProjectRuntime {
       assertWait:request=>this.#machine.assertWait(request),
       parent:{ticketId:execution.publicId,assignmentId:execution.assignmentId,runId:execution.runId,workspace,scope:{instruction:snapshot.scope,paths:jobsSettings.paths}},
       profiles:jobsSettings.profiles,limits:jobsSettings.limits,signal:controller.signal,
+      onExecutionEvent:event=>journal(()=>{
+        const key=`managed-execution:${event.runId}`, previous=this.#store.getMeta(key);
+        this.#store.setMeta(key,{...previous,assignmentId:execution.assignmentId,ticketId:execution.publicId,
+          ...event,events:[...(previous?.events??[]),event].slice(-32)});
+      }),
       assertActive:()=>journal(()=>{const domain=this.#store.tickets.get(execution.ticketId);if(this.#stopping||this.isPaused()||!domain||domain.ended||latestAssignment(domain)?.id!==execution.assignmentId||!this.#policy().revalidate(domain.mandate))throw new Error('Managed assignment no longer authorized');}),
       redactedEnvironmentKeys:[config.github?.app?.privateKeyEnv,config.github?.webhook?.secretEnv].filter(Boolean),
       journal:{list:()=>this.#store.listMeta('managed-job:').map(row=>row.value),save:record=>journal(()=>{
@@ -5826,7 +5833,7 @@ export class ProjectRuntime {
       } catch (error) { this.#lastError = String(error); this.#controller?.abort(); }
     }, 25);
     let report, normalizedReport, managedJobs, inputCapabilities, agentTools, materialReads, jobState, unreadInputs=[], workerAnswerText;
-    let failurePhase = 'preparation', failure;
+    let failurePhase = 'preparation', failure, executionOutcome = 'failed';
     const contextRecords=new Map();
     try {
       try {
@@ -5944,6 +5951,7 @@ export class ProjectRuntime {
           (meta.reportsV2 ??= []).push({ ...item, runId: execution.runId, at: this.#now() }); this.#save(meta);
         });
         const jobsSettings = hostOnlyMaterials || this.#meta(execution.publicId).managedJobs === false ? null : this.getJobsSettings().settings;
+        if(jobsSettings) normalizeManagedJobsSettings(jobsSettings, {harnessRegistry:this.#harnessRegistry});
         if(jobsSettings) managedJobs=this.#managedJobsFor({execution,workspace,snapshot,config,jobsSettings,token,withExecution});
         const scoped=this.#workerResources(execution.publicId,execution.runId,execution.assignmentId,execution.inputs);
         if(capabilities.boundedContextVersion===1)snapshot=scoped.ticket;
@@ -6043,6 +6051,9 @@ export class ProjectRuntime {
           }),
           contextDelivered:({records})=>withExecution(()=>{if(!capabilities.boundedContextVersion||!Array.isArray(records))throw new Error('Invalid context receipt');for(const ref of records){const value=(agentTools?.contextResources()??scoped.resources).find(item=>item.resource===ref.resource&&item.id===ref.id);if(!value||contextVersion(value.value)!==ref.version)throw new Error('Stale context receipt');contextRecords.set(`${ref.resource}:${ref.id}`,ref);}}),
           jobs:managedJobs, jobProfiles:jobsSettings?Object.entries(jobsSettings.profiles).map(([id,p])=>({id,kind:p.kind,preview:!!p.preview,description:(p.kind==='command'?`Trusted command profile ${id}. Start it with only {"profileId":"${id}"}; text and paths are rejected.`:p.instruction??p.id).slice(0,2000)})):[] };
+        if(managedJobs) runInput[EXECUTION_SCOPE] = binding => managedJobs.forTurn({runId:binding.runId,attemptToken:binding.attemptToken}).bindExecution(binding);
+        runInput.nativeBackgroundTimeoutMs = jobsSettings?.limits?.backgroundTimeoutMs ?? 1800000;
+        if(recoveryBudget.deadlineAt) runInput.nativeBackgroundDeadlineAt = recoveryBudget.deadlineAt;
         if (capabilities.nativeBackgroundOwnership) {
           const heldEntry = this.#nativePool().get(execution.assignmentId);
           if (heldEntry) { const heldRecord = this.#store.getMeta(`native-handoff:${heldEntry.record.id}`);
@@ -6052,7 +6063,7 @@ export class ProjectRuntime {
           if (records.some(record => record.status === 'interrupted' || ['holding','resuming','closing'].includes(record.status) && !this.#nativePool().has(record.assignmentId))) throw new Error('Previous native background ownership requires inspection; jobs and pending native input are never recreated automatically');
           runInput.nativeHandoffResults = records.filter(record => record.status !== 'transferred').map(record => ({ ...record, results: (record.results ?? []).filter(item => !this.#store.getMeta(this.#nativeResultKey(record.session.id, item.job?.id ?? item.jobId))) })).filter(record => record.results.length);
           runInput.nativeHandoff = this.#nativeHandoffFor(execution, workspace, withExecution);
-          if(jobsSettings?.lifecycle==='assignment')runInput.nativePreviewProfiles=Object.values(jobsSettings.profiles).filter(profile=>profile.kind==='command'&&profile.preview).map(profile=>({...profile,preview:{...profile.preview,ttlMs:Math.min(profile.preview.ttlMs,jobsSettings.limits.maxDurationMs)}}));
+          if(jobsSettings?.lifecycle==='assignment')runInput.nativePreviewProfiles=Object.values(jobsSettings.profiles).filter(profile=>profile.kind==='command'&&profile.preview).map(profile=>({...profile,preview:{...profile.preview,ttlMs:Math.min(profile.preview.ttlMs,jobsSettings.limits.maxPreviewTtlMs)}}));
         }
         const {revision:recoveryRevision,at:recoveryAt,...recoverySettings}=this.getRecoverySettings();
         failurePhase = 'native-execution';
@@ -6107,8 +6118,10 @@ export class ProjectRuntime {
           if (delivered.pullRequest) normalizedReport.summary += `\n\nDraft PR: ${delivered.pullRequest.url}`;
         }
         report = publicTicketReport(normalizedReport);
+        executionOutcome = 'completed';
         }
       } catch (error) {
+        executionOutcome = error?.code === 'EXECUTION_BUDGET_EXHAUSTED' ? 'timed-out' : this.#controller.signal.aborted ? 'cancelled' : 'failed';
         failure = { origin: failurePhase, requiresInspection: true,
           ...(['DSH_MISSING_FINAL_REPORT','DSH_INVALID_FINAL_REPORT','DSH_TURN_INCOMPLETE'].includes(error?.code)?{code:error.code}:{}),
           ...(failurePhase==='native-execution'?{recoveryEvidence:recoveryEvidence(error.recoveryEvidence,{session:this.getSession(execution.publicId),runId:execution.runId})}:{}) };
@@ -6118,9 +6131,10 @@ export class ProjectRuntime {
       finally {
         try {
           if(managedJobs?.persistent){
-            jobState=await managedJobs.endTurn({handoff:!!normalizedReport?.attention||['ready','blocked','failed','dropped'].includes(normalizedReport?.state)});
+            jobState=await managedJobs.endTurn({outcome:executionOutcome,handoff:!!normalizedReport?.attention||['ready','blocked','failed','dropped'].includes(normalizedReport?.state)});
             if(jobState.holdsSlot&&normalizedReport?.state==='waiting'&&!normalizedReport.attention)normalizedReport={...normalizedReport,state:'progress'};
           }else await managedJobs?.close();
+          if(managedJobs?.diagnosticError)this.#lastError=`Managed execution diagnostics were not persisted: ${managedJobs.diagnosticError.error}`;
         }
         finally { callbacksActive = false; this.#activeDriver = undefined; await this.#liveSending; }
       }

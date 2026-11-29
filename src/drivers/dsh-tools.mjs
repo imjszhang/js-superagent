@@ -1,3 +1,4 @@
+import { jobRejection } from './job-rejection.mjs';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { dshHostCallId } from './dsh-history.mjs';
@@ -20,6 +21,8 @@ export function dshJobCatalog(input) {
 }
 // Only a fixed category and hint cross back to the model; host error text stays private.
 function rejection(error) {
+  const job = jobRejection(error);
+  if (job) return { error: 'Host rejected this tool call.', ...job };
   const typed = {
     MATERIAL_FORMAT: ['invalid-arguments', 'Use the current host reference and page fields from the tool schema.'],
     PREPARATION_ARGUMENTS: ['invalid-arguments', 'Use the materialId and provisionId from the current host context, with a concrete reason.'],
@@ -70,15 +73,16 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
   ]:[];
   const definitions=[...(business?.definitions??[]),...(options.enableManagedJobs?jobTools:[]),...previews,
     ...(nativeProfiles.length ? [{name:'js_superagent_native_preview_start',description:'Start a trusted profile as a DSH native preview. The host verifies its process and loopback endpoint before allowing a ready handoff. Profiles: '+nativeProfiles.map(p=>p.id).join(', '),inputSchema:{type:'object',additionalProperties:false,required:['profileId'],properties:{profileId:{type:'string'}}}}] : [])];
-  const token=randomBytes(32).toString('hex'), calls=new Map(),pending=new Set(),waitingJobs=new Set();let active=true, suspended=false, nativeEndpoint, nativeEmit;
+  const token=randomBytes(32).toString('hex'), calls=new Map(),pending=new Set(),waitingJobs=new Set();let active=true, suspended=false, nativeEndpoint, nativeEmit, epoch=0, runToken=randomBytes(32).toString('hex');
   const server=createServer(async(req,res)=>{
+    const requestEpoch=epoch;
     try {
       if(!active||req.method!=='POST'||req.headers.authorization!==`Bearer ${token}`||req.headers.origin!==undefined)throw new Error('Unauthorized bridge call');
       req.setEncoding('utf8');
       let body='';for await(const chunk of req){body+=chunk;if(Buffer.byteLength(body)>48000)throw new Error('Bridge request too large');}
       const request=JSON.parse(body);
       if (req.url?.startsWith('/native/preview-') && nativeProfiles.length) {
-        if (suspended || input.signal?.aborted || request.sessionId !== sessionId || !ID.test(request.callId ?? '')) throw new Error('Native preview request is not active');
+        if (requestEpoch !== epoch || request.runToken !== runToken || suspended || input.signal?.aborted || request.sessionId !== sessionId || !ID.test(request.callId ?? '')) throw new Error('Native preview request is not active');
         let result;
         if (req.url === '/native/preview-authorize') {
           const profile = nativeProfiles.find(p => p.id === request.profileId);
@@ -87,11 +91,11 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
           if (JSON.stringify(profile)!==JSON.stringify(currentProfile)) throw new Error('Native preview profile changed; inspect before relaunching');
           const previous = nativeRequests.get(request.callId);
           if (previous && previous.profile.id !== profile.id || !previous && nativeRequests.size >= 8) throw new Error('Native preview budget or identity conflict');
-          nativeRequests.set(request.callId, previous ?? {profile});
+          nativeRequests.set(request.callId, previous ?? {profile,epoch});
           result = nativePreviewLaunch(profile, input.projectRoot, input.redactedEnvironmentKeys);
         } else {
           const entry = nativeRequests.get(request.callId);
-          if (!entry || !ID.test(request.jobId ?? '')) throw new Error('Unregistered native preview request');
+          if (!entry || entry.epoch !== epoch || !ID.test(request.jobId ?? '')) throw new Error('Unregistered native preview request');
           if (req.url === '/native/preview-owner') {
             if (!Number.isSafeInteger(request.guardianPid) || request.guardianPid < 2 || entry.jobId && entry.jobId !== request.jobId) throw new Error('Invalid native preview owner');
             if (!entry.jobId) { options.registerNativeProcess(request.guardianPid); entry.jobId = request.jobId; entry.guardianPid = request.guardianPid; }
@@ -103,7 +107,7 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
             let endpoint, failure;
             for (let attempt=0;attempt<20;attempt++) { try { endpoint = await verifyOwnedPreview({url:entry.profile.preview.url,commandPid:request.commandPid,signal:input.signal}); break; } catch(error) { failure=error; await new Promise(resolve=>setTimeout(resolve,50)); } }
             if (!endpoint) throw failure;
-            if (suspended || input.signal?.aborted) throw new Error('Native preview authorization expired');
+            if (requestEpoch !== epoch || suspended || input.signal?.aborted) throw new Error('Native preview authorization expired');
             result = {jobId:request.jobId,profileId:entry.profile.id,url:entry.profile.preview.url,commandPid:request.commandPid,guardianPid:entry.guardianPid,endpoint,expiresAt:request.expiresAt};
             nativePreviews.set(request.jobId,result);
             await input.recordHostTool?.({callId:dshHostCallId(sessionId,input.runId,request.callId),name:'js_superagent_native_preview_start',arguments:{profileId:entry.profile.id},result,sessionId,turnId:input.runId});
@@ -121,8 +125,8 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
         await nativeEmit?.(JSON.parse(redact(JSON.stringify(request.event))));
         res.writeHead(200, {'content-type':'application/json'}); res.end('{}'); return;
       }
-      if (req.url !== '/' || suspended || input.signal?.aborted) throw new Error('Host tool bridge is suspended');
-      if(Object.keys(request).some(key=>!['sessionId','callId','name','arguments'].includes(key))||request.sessionId!==sessionId||!ID.test(request.callId??'')||!definitions.some(def=>def.name===request.name)||!request.arguments||typeof request.arguments!=='object'||Array.isArray(request.arguments))throw new Error('Invalid bridge identity');
+      if (req.url !== '/' || requestEpoch !== epoch || request.runToken !== runToken || suspended || input.signal?.aborted) throw new Error('Host tool bridge is suspended');
+      if(Object.keys(request).some(key=>!['sessionId','runToken','callId','name','arguments'].includes(key))||request.sessionId!==sessionId||!ID.test(request.callId??'')||!definitions.some(def=>def.name===request.name)||!request.arguments||typeof request.arguments!=='object'||Array.isArray(request.arguments))throw new Error('Invalid bridge identity');
       const signature=JSON.stringify([request.name,request.arguments]),previous=calls.get(request.callId);
       if(previous&&previous.signature!==signature||!previous&&calls.size>=128)throw new Error('Tool call identity conflict or budget exhausted');
       // Durable business receipts are idempotent, but their authorization can
@@ -134,7 +138,7 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
         res.writeHead(200, {'content-type':'application/json'}); res.end(serialized); return;
       }
       const task=previous?.task??Promise.resolve().then(async()=>{
-        if(!active||input.signal?.aborted)throw new Error('Bridge is closed');
+        if(!active||requestEpoch !== epoch||input.signal?.aborted)throw new Error('Bridge is closed');
         const callId=dshHostCallId(sessionId,input.runId,request.callId);
         let result;
         if(business?.definitions.some(def=>def.name===request.name))result=await business.call({callId,name:request.name,arguments:request.arguments,sessionId,turnId:input.runId});
@@ -162,7 +166,7 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
           }
           result=jobView(result);
         }
-        if(!active||input.signal?.aborted)throw new Error('Bridge was closed during call');
+        if(!active||requestEpoch !== epoch||input.signal?.aborted)throw new Error('Bridge was closed during call');
         const serialized=redact(JSON.stringify(result));if(Buffer.byteLength(serialized)>60000)throw new Error('Tool result exceeds budget');
         await input.recordHostTool?.({callId,name:request.name,arguments:request.arguments,result:JSON.parse(serialized),sessionId,turnId:input.runId});
         return serialized;
@@ -190,7 +194,14 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
       record.expiresAt=result.expiresAt;return structuredClone(record);
     },
     suspend() { if (pending.size) throw new Error('Native tools still in flight'); suspended = true; },
-    rebind(next) { if (pending.size || !suspended) throw new Error('Native bridge is not quiescent'); input = next; business = options.enableAgentTools ? next.agentTools : null; calls.clear(); suspended = false; },
+    async rebind(next) {
+      if (pending.size || !suspended || !nativeEndpoint) throw new Error('Native bridge is not quiescent');
+      const nextToken=randomBytes(32).toString('hex');
+      const response=await fetch(nativeEndpoint,{method:'POST',signal:AbortSignal.any([AbortSignal.timeout(5000),...(next.signal?[next.signal]:[])]),headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({sessionId,action:'bind-run',runToken:nextToken})});
+      const ack=await response.json();if(!response.ok||ack.bound!==true)throw new Error('Native run capability update failed');
+      if (!active || pending.size || !suspended) throw new Error('Native bridge changed during rebind');
+      input=next;business=options.enableAgentTools?next.agentTools:null;epoch++;runToken=nextToken;calls.clear();suspended=false;
+    },
     async collect(jobIds, emit) {
       if (!nativeEndpoint || !options.nativeHandoff) throw new Error('Native collector did not register');
       nativeEmit = emit;
@@ -198,7 +209,7 @@ export async function openDshToolBridge(input, {sessionId,options,redact}) {
       const ack = await response.json(); if (!response.ok || ack.installed !== true || JSON.stringify(ack.jobIds) !== JSON.stringify(jobIds)) throw new Error('Native collector acknowledgement mismatch');
       return ack;
     },
-    environment:JSON.stringify({url:`http://127.0.0.1:${server.address().port}/`,token}),async close(){active=false;server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+    get environment(){return JSON.stringify({url:`http://127.0.0.1:${server.address().port}/`,token,runToken});},async close(){active=false;server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
     // An interrupted native tool must reach quiescence before the Driver settles.
     // Ordinary jobs with no in-flight wait remain owned by the runtime lifecycle.
     await Promise.allSettled([...waitingJobs].map(id=>input.jobs.cancel(id)));await Promise.allSettled([...pending]);} };

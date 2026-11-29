@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { request } from 'node:http';
+import { request, createServer } from 'node:http';
 import { openDshToolBridge } from '../src/drivers/dsh-tools.mjs';
 
 const definition = { name: 'js_superagent_read', description: 'Read scoped context', inputSchema: { type: 'object' } };
 const payload = { sessionId: 'session-1', callId: 'call-1', name: definition.name, arguments: { text: '中文任务' } };
 async function call(bridge, value = payload, authorization) {
   const connection = JSON.parse(bridge.environment);
-  const response = await fetch(connection.url, { method: 'POST', headers: { authorization: authorization ?? `Bearer ${connection.token}` }, body: JSON.stringify(value) });
+  const response = await fetch(connection.url, { method: 'POST', headers: { authorization: authorization ?? `Bearer ${connection.token}` }, body: JSON.stringify({runToken:connection.runToken,...value}) });
   return { status: response.status, body: await response.json() };
 }
 test('DSH bridge binds authorization and identity, deduplicates exact calls and preserves UTF-8', async () => {
@@ -26,7 +26,7 @@ test('DSH bridge binds authorization and identity, deduplicates exact calls and 
     assert.equal(calls[0].sessionId, 'session-1');
     assert.equal((await call(bridge, { ...payload, arguments: { text: 'different' } })).status, 403);
     const connection = JSON.parse(bridge.environment);
-    const body = Buffer.from(JSON.stringify({ ...payload, callId: 'utf8-split' }));
+    const body = Buffer.from(JSON.stringify({ ...payload, runToken:connection.runToken, callId: 'utf8-split' }));
     const split = body.indexOf(Buffer.from('中')) + 1;
     const result = await new Promise((resolve, reject) => {
       const req = request(connection.url, { method: 'POST', headers: { authorization: `Bearer ${connection.token}` } }, response => {
@@ -109,4 +109,39 @@ test('completed business receipts still recheck host authorization through the l
     const replay = await call(bridge);
     assert.equal(replay.status, 403); assert.equal(replay.body.category, 'authorization-changed'); assert.equal(visits, 2);
   } finally { await bridge.close(); }
+});
+
+
+test('DSH run capability rejects an old call after native handoff rebind', async () => {
+  const seen=[];
+  const agentTools=runId=>({version:1,definitions:[definition],call:async()=>{seen.push(runId);return {runId};}});
+  const bridge=await openDshToolBridge({runId:'old-run',agentTools:agentTools('old-run')},{sessionId:'session-1',options:{enableAgentTools:true,nativeHandoff:true},redact:value=>value});
+  const old=JSON.parse(bridge.environment);
+  const collector=createServer(async(req,res)=>{
+    let body='';for await(const part of req)body+=part;
+    const value=JSON.parse(body);assert.equal(value.action,'bind-run');
+    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({bound:true}));
+  });
+  await new Promise(resolve=>collector.listen(0,'127.0.0.1',resolve));
+  try {
+    const registered=await fetch(new URL('/native/register',old.url),{method:'POST',headers:{authorization:`Bearer ${old.token}`},body:JSON.stringify({sessionId:'session-1',url:`http://127.0.0.1:${collector.address().port}/collect`})});
+    assert.equal(registered.status,200);
+    assert.equal((await call(bridge)).status,200);
+    bridge.suspend();await bridge.rebind({runId:'new-run',agentTools:agentTools('new-run')});
+    assert.equal((await call(bridge,{...payload,callId:'late-old',runToken:old.runToken})).status,403);
+    assert.equal((await call(bridge,{...payload,callId:'new'})).status,200);
+    assert.deepEqual(seen,['old-run','new-run']);
+  } finally {await bridge.close();collector.closeAllConnections();await new Promise(resolve=>collector.close(resolve));}
+});
+
+test('job expiration and capacity have distinct actionable bridge diagnostics', async () => {
+  const jobs={launch(args){throw Object.assign(new Error('private error'),{code:args.profileId});},list(){return [];},get(){},wait(){},cancel(){}};
+  const codes=['EXECUTION_BUDGET_EXHAUSTED','JOB_EXECUTION_INACTIVE','JOB_COUNT_LIMIT','JOB_DEPTH_LIMIT','JOB_ACTIVE_CAPACITY'];
+  const bridge=await openDshToolBridge({runId:'run',jobs,jobProfiles:codes.map(id=>({id,kind:'command',description:id}))},{sessionId:'session-1',options:{enableManagedJobs:true},redact:value=>value});
+  try {
+    const results=[];
+    for (const id of codes) results.push((await call(bridge,{...payload,callId:id,name:'js_superagent_job_start',arguments:{profileId:id}})).body);
+    assert.deepEqual(results.map(value=>value.category),['execution-expired','execution-inactive','job-limit','job-depth-limit','capacity']);
+    assert.match(results[0].hint,/Do not retry or wait/);assert.match(results.at(-1).hint,/wait for existing/);
+  } finally {await bridge.close();}
 });

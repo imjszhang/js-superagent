@@ -3,7 +3,7 @@ import { supportsDshNativeHandoff } from './dsh-versions.mjs';
 const ID = /^[A-Za-z\d._:-]{1,160}$/;
 /** A DSH lease transfers live ownership; it is never permission to recreate a job. */
 export function validateNativeHandoff(record) {
-  if (record?.version !== 1 || record.driver !== 'dsh-sdk' || !supportsDshNativeHandoff(record.nativeVersion) ||
+  if (![1, 2].includes(record?.version) || record.driver !== 'dsh-sdk' || !supportsDshNativeHandoff(record.nativeVersion) ||
       !['id','ticketId','assignmentId','originRunId'].every(key => ID.test(record[key] ?? '')) ||
       record.session?.driver !== 'dsh-sdk' || !ID.test(record.session.id ?? '') ||
       typeof record.cwd !== 'string' || !record.cwd.startsWith('/') || !/^[a-f\d]{64}$/.test(record.configDigest ?? '') ||
@@ -14,6 +14,11 @@ export function validateNativeHandoff(record) {
       record.reportBoundary.terminalSequence <= record.reportBoundary.assistantSequence ||
       !['waiting','blocked','failed','ready'].includes(record.reportBoundary.state) ||
       record.reportBoundary.state === 'waiting' && (typeof record.reportBoundary.question !== 'string' || !record.reportBoundary.question.trim())) throw new Error('Invalid native handoff ownership record');
+  if (record.version === 2) {
+    if (!['background','preview'].includes(record.phase) ||
+      record.phase === 'background' && (!Number.isFinite(Date.parse(record.backgroundStartedAt)) || Date.parse(record.backgroundStartedAt) >= Date.parse(record.deadlineAt)) ||
+      record.phase === 'preview' && !record.previews?.length) throw new Error('Invalid phased native handoff deadline');
+  }
   if (record.previews !== undefined) {
     if (!Array.isArray(record.previews) || !record.previews.length || record.previews.length > 8 ||
       record.previews.some(preview => !record.jobIds.includes(preview.jobId) || !ID.test(preview.profileId??'') ||

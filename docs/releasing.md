@@ -2,6 +2,9 @@
 
 ## Current status
 
+Version `0.17.0-alpha.0` is the phased-job-lifecycle candidate. It removes the old manager-age window and requires stopped-project replacement of obsolete settings; new execution/configuration uses schema 17. Source tests, registry publication, deployment and live acceptance are separate milestones. Publication and live acceptance have not yet been recorded for this candidate.
+
+
 Version `0.16.0-alpha.0` was published on 2026-11-29 through GitHub trusted publishing. It adds opt-in explicit request routing, dependency-scoped routing validation, verified process cleanup and shared execution deadlines. See the [publication record below](#0160-alpha0-publication). Explicit routing requires a version-1 capable assessor and advances existing state to schema 16 through public configuration; merely installing this package or remaining in legacy mode does not opt in. Once schema 16 has been adopted, an older SDK must not open that state for writing. Consumer schedules and business queues remain outside this SDK. Candidate validation, publication and deployed acceptance remain separate evidence scopes.
 
 Version `0.15.0-alpha.23` was published on 2026-11-29 through GitHub trusted publishing. It corrects alpha.22's overstrict validation of unused metadata on Codex compaction notifications. It consumes only the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; native open-object extensions cannot invoke tools or replace the structured decision. See the [publication record below](#0150-alpha23-publication). Publication does not automatically upgrade deployments or recover historical notification failures; real channel delivery remains separate acceptance work.

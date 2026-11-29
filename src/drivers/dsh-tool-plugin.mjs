@@ -15,7 +15,7 @@ export async function apply(ctx, config) {
   let previewProducer;
   const previewCalls = new Map();
   const post = async (path, value) => {
-    const response = await fetch(new URL(path, endpoint), { method: 'POST', signal: AbortSignal.timeout(10000), headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: config.sessionId, ...value }) });
+    const response = await fetch(new URL(path, endpoint), { method: 'POST', signal: AbortSignal.timeout(10000), headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: config.sessionId, runToken: connection.runToken, ...value }) });
     if (!response.ok) throw new Error('Host rejected native job evidence');
     return response.json();
   };
@@ -30,6 +30,10 @@ export async function apply(ctx, config) {
         let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 4096) throw new Error(); }
         const value = JSON.parse(body);
         if (value.sessionId !== config.sessionId) throw new Error();
+        if (value.action === 'bind-run') {
+          if (!/^[a-f\d]{64}$/.test(value.runToken ?? '')) throw new Error('Invalid run capability');
+          connection.runToken=value.runToken;res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({bound:true}));return;
+        }
         const ack = value.action === 'renew-preview' ? previewProducer.renew(value.jobId,value.ttlMs) : collector.hold(value.jobIds);
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(ack));
       } catch { res.writeHead(403); res.end('{}'); }
@@ -43,17 +47,18 @@ export async function apply(ctx, config) {
       name: definition.name, description: definition.description, parameters: definition.inputSchema,
       output: { schema: {}, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
       async execute(args, execution) {
+        const runToken = connection.runToken;
         if (execution.agent?.session.id !== config.sessionId) throw new Error('Tool bridge session mismatch');
         if (definition.name === 'js_superagent_native_preview_start') {
           if (!previewProducer || !args || Object.keys(args).some(key=>key!=='profileId') || typeof args.profileId!=='string') throw new Error('Invalid native preview profile');
           const previous=previewCalls.get(execution.callId);
           if(previous&&previous.profileId!==args.profileId)throw new Error('Native preview identity conflict');
           if(previous)return previous.promise;
-          const promise=post('/native/preview-authorize',{callId:execution.callId,profileId:args.profileId})
+          const promise=post('/native/preview-authorize',{runToken,callId:execution.callId,profileId:args.profileId})
             .then(launch=>previewProducer.start(launch,{callId:execution.callId,rootCallId:execution.rootCallId??execution.callId}));
           previewCalls.set(execution.callId,{profileId:args.profileId,promise});return promise;
         }
-        const body = JSON.stringify({ sessionId: execution.agent.session.id, callId: execution.callId, name: definition.name, arguments: args });
+        const body = JSON.stringify({ sessionId: execution.agent.session.id, runToken, callId: execution.callId, name: definition.name, arguments: args });
         if (Buffer.byteLength(body) > 48000) throw new Error('Tool bridge input exceeds budget');
         return await new Promise((resolve, reject) => {
           const req = request(endpoint, { method: 'POST', signal: execution.signal, headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, res => {

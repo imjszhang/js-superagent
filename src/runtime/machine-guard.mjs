@@ -1,4 +1,4 @@
-import { createExecutionBudget, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS } from './execution-budget.mjs';
+import { createExecutionBudget, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS, EXECUTION_SCOPE } from './execution-budget.mjs';
 import { createMachineCoordinator } from '../machine-coordination.mjs';
 import { inspectProjectIdentity, assertProjectIdentity, assertLegacyProjectRoot } from '../project-identity.mjs';
 import { childOwner } from '../runtime-owner.mjs';
@@ -182,7 +182,7 @@ export class RuntimeMachineGuard {
     const budget = createExecutionBudget({ deadlineAt: input.deadlineAt ?? this.inputDeadlines?.get(input), ...(kind === 'coordinator' ? { timeoutMs } : {}), signal: input.signal, now: this.now });
     const registerProcess = input.registerProcess;
     const guardians = [];
-    let executionBudget;
+    let executionBudget, scope, failed = false;
     try {
       await this.takeSlot(key, kind, input.signal, budget);
       budget.check('machine-ready');
@@ -191,9 +191,14 @@ export class RuntimeMachineGuard {
       executionBudget = createExecutionBudget({ deadlineAt: budget.deadlineAt, timeoutMs, signal: input.signal, now: this.now });
       if (executionBudget.deadlineAt) (this.inputDeadlines ??= new WeakMap()).set(input, executionBudget.deadlineAt);
       (this.executionBudgets ??= new Map()).set(key, executionBudget);
-      const result = await work({ ...executionBudget.input(input, 'model-start'), signal: executionBudget.signal,
-        [EXECUTION_COMPLETED]: at => { executionBudget.complete(at); input[EXECUTION_COMPLETED]?.(at); },
-        [EXECUTION_CONTINUING]: () => { executionBudget.resume(); input[EXECUTION_CONTINUING]?.(); }, registerProcess: pid => {
+      if (input[EXECUTION_SCOPE]) {
+        if (!executionBudget.deadlineAt) throw Object.assign(new Error('Managed tools require a finite execution timeout or inherited deadline'), { code: 'MISSING_EXECUTION_BUDGET' });
+        scope = input[EXECUTION_SCOPE]({ runId: key, attemptToken: randomUUID(), deadlineAt: executionBudget.deadlineAt, signal: executionBudget.signal, check: executionBudget.check });
+        if (!scope || !['completeExecution','resumeExecution','closeExecution'].every(name => typeof scope[name] === 'function')) throw new TypeError('Invalid managed execution scope');
+      }
+      const result = await work({ ...executionBudget.input(input, 'model-start'), signal: executionBudget.signal, ...(scope ? { jobs: scope } : {}),
+        [EXECUTION_COMPLETED]: at => { executionBudget.complete(at); scope?.completeExecution(); input[EXECUTION_COMPLETED]?.(at); },
+        [EXECUTION_CONTINUING]: () => { executionBudget.resume(); scope?.resumeExecution(); input[EXECUTION_CONTINUING]?.(); }, registerProcess: pid => {
         this.assert(); const result = registerProcess?.(pid);
         const owner = childOwner(pid); if (owner !== null) guardians.push(owner);
         const slot=this.slots.get(key);if(slot)this.coordinator.heartbeatSlot(slot,{guardians});
@@ -202,8 +207,14 @@ export class RuntimeMachineGuard {
       const completed = executionBudget.finish(result);
       if (executionBudget.completed) executionBudget.checkResult(completed, 'model-result');
       else executionBudget.check('model-result');
+      scope?.completeExecution();
       return completed;
-    } finally { this.executionBudgets?.delete(key); executionBudget?.dispose(); budget.dispose(); this.heartbeatIfOwned(); this.releaseSlot(key); }
+    } catch (error) { failed = true; throw error; }
+    finally {
+      try { scope?.closeExecution(); }
+      catch (error) { if (!failed) throw error; } // Keep the original execution failure.
+      finally { this.executionBudgets?.delete(key); executionBudget?.dispose(); budget.dispose(); this.heartbeatIfOwned(); this.releaseSlot(key); }
+    }
   }
   driver(driver, kind = 'worker') {
     const methods = new Set(['run','assess','handleEvent','inspectContinuation','routeExplicit']), cache = new Map();

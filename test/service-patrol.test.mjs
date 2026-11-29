@@ -115,10 +115,10 @@ test('unconfirmed graceful shutdown never bootouts or force kills the live proce
   assert.equal(f.manager.patrol({recover:true}).reason,'recovery-already-attempted');assert.equal(f.signals.length,1);
 });
 
-test('patrol accepts explicit-routing schema 16 but refuses unknown schema 17',t=>{
- for(const schema of [16,17]){
+test('patrol accepts explicit-routing schema 17 but refuses unknown schema 18',t=>{
+ for(const schema of [17,18]){
   const f=fixture(t);f.start();f.stale();const db=new DatabaseSync(f.dbPath);try{db.exec(`PRAGMA user_version=${schema}`);}finally{db.close();}
   const report=f.manager.patrol({recover:true});
-  if(schema===16)assert.notEqual(report.reason,'project-version-needs-inspection');else assert.equal(report.reason,'project-version-needs-inspection');
+  if(schema===17)assert.notEqual(report.reason,'project-version-needs-inspection');else assert.equal(report.reason,'project-version-needs-inspection');
  }
 });

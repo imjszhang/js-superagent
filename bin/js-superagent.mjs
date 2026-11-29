@@ -22,7 +22,7 @@ const help = `js-superagent --project <directory> <command>
   --help, -h             Show this help
 
   init                   Initialize project-local configuration and SQLite state
-  upgrade                Back up and upgrade stopped project state to baseline schema 15 (explicit routing opt-in uses 16)
+  upgrade                Back up and upgrade stopped project state to schema 17 (phased execution and background ownership)
   doctor                 Inspect installation (no model call)
   setup check            Unified read-only project setup report; --check-connections probes metadata/account reads
   diagnostics events [file]  Read event routing and delivery facts; optional JSON filters

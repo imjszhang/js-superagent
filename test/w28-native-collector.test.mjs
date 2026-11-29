@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDshNativeCollector } from '../src/drivers/dsh-native-jobs.mjs';
+import { createHarnessRegistry } from '../src/harness/registry.mjs';
 import { validateNativeHandoff } from '../src/drivers/dsh-lease.mjs';
 import { nativeHandoffClosed, nativeHandoffJobIds, nativeHandoffEvidenceReceipts } from '../src/runtime/native-handoff.mjs';
 
@@ -46,4 +47,21 @@ test('partial native results consume only presented jobs and retain identities a
   assert.deepEqual(nativeHandoffEvidenceReceipts([record]),[{leaseId:'lease-first',jobIds:['bash-a']}]);
   const successor={...record,id:'lease-next',jobIds:nativeHandoffJobIds(record.jobIds,['bash-b']),results:[{type:'settled',job:{id:'bash-b'}},{type:'failed',jobId:'bash-a'}]};
   assert.deepEqual(nativeHandoffEvidenceReceipts([successor]),[{leaseId:'lease-next',jobIds:['bash-b']}]);
+});
+
+
+test('phased native ownership records identify background start independently from preview leases', () => {
+  const record={version:2,phase:'background',backgroundStartedAt:'2026-01-01T00:00:00.000Z',id:'lease-id',driver:'dsh-sdk',nativeVersion:'0.2.2-rc.5',ticketId:'ticket',assignmentId:'assignment',originRunId:'run',session:{driver:'dsh-sdk',id:'session'},cwd:'/temporary',configDigest:'a'.repeat(64),deadlineAt:'2026-01-01T00:30:00.000Z',guardianPids:[42],jobIds:['bash-one'],reportBoundary:{state:'waiting',assistantSequence:5,terminalSequence:6,question:'Which wording?'}};
+  assert.deepEqual(validateNativeHandoff(record),record);
+  assert.throws(()=>validateNativeHandoff({...record,backgroundStartedAt:undefined}),/phased/);
+  assert.throws(()=>validateNativeHandoff({...record,backgroundStartedAt:record.deadlineAt}),/phased/);
+  assert.throws(()=>validateNativeHandoff({...record,phase:'preview'}),/phased/);
+});
+
+
+test('the active DSH adapter refuses legacy leases while the historical reader preserves them', () => {
+  const record={version:1,id:'legacy-lease',driver:'dsh-sdk',nativeVersion:'0.2.2-rc.5',ticketId:'ticket',assignmentId:'assignment',originRunId:'run',session:{driver:'dsh-sdk',id:'session'},cwd:'/temporary',configDigest:'a'.repeat(64),deadlineAt:'2026-01-01T00:30:00.000Z',guardianPids:[42],jobIds:['bash-one'],reportBoundary:{state:'waiting',assistantSequence:5,terminalSequence:6,question:'Which wording?'}};
+  assert.deepEqual(validateNativeHandoff(record),record);
+  assert.throws(()=>createHarnessRegistry().validateLease(record),/read-only/);
+  assert.equal(createHarnessRegistry().validateLease({...record,version:2,phase:'background',backgroundStartedAt:'2026-01-01T00:00:00.000Z'}).version,2);
 });

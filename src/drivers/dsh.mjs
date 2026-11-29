@@ -158,7 +158,7 @@ async function executeDshTurnBounded(value, input) {
   const sessionId = input.session?.id ?? `js-${randomUUID()}`;
   const home = directory(join(dsh, sessionId));
   const binding = { version: 1, adapter: namespace, nativeVersion: version.version, cwd, model: options.model, backend: options.backend, permission: options.permission, role, promptDigest: createHash('sha256').update(options.prompt ?? '').digest('hex'),
-    ...(options.enableAgentTools||options.enableManagedJobs?{bridgeVersion:1,agentTools:!!options.enableAgentTools,managedJobs:!!options.enableManagedJobs}:{}),
+    ...(options.enableAgentTools||options.enableManagedJobs?{bridgeVersion:2,agentTools:!!options.enableAgentTools,managedJobs:!!options.enableManagedJobs}:{}),
     ...(options.materialAccess === 'host-only' ? { materialAccess: 'host-only' } : {}) };
   const bindingFile = join(home, 'binding.json');
   if (input.session) {
@@ -338,15 +338,22 @@ async function executeDshTurnBounded(value, input) {
     },
     async resume(next) {
       return withExecutionBudget(next, options.timeoutMs, async (next, budget) => {
-      if (!held || currentTurn || closing || Date.now() >= deadline || next.session?.id !== sessionId || realpathSync(next.projectRoot) !== cwd ||
+      if (!held || ownership.current?.version !== 2 || currentTurn || closing || Date.now() >= deadline || next.session?.id !== sessionId || realpathSync(next.projectRoot) !== cwd ||
           next.nativeHandoff?.current?.record.id !== ownership.current?.id) throw new Error('Native handoff is not resumable');
-      held = false; resumed = true; input = next; successful = false; policyApplied = false; handoffResultsConsumed = false; initialContextDelivered = false;
-      deadline = Math.min(deadline, Date.parse(budget.deadlineAt), ...(ownership.current?.previews ?? []).map(value => Date.parse(value.expiresAt)));
-      transport.setDeadline(deadline);
-      bridge.rebind(input); transport.setSignal(input.signal); initializeRun();
-      observation = createDshExecutionObserver({ driver: namespace, runId: input.runId, sessionId: () => sessionId, emit: input.observeExecutionState });
-      liveInputs.clear(); sawToolCall = false; initialMessageId = undefined;
-      return runCurrent();
+      try {
+        held = false; resumed = true; input = next; successful = false; policyApplied = false; handoffResultsConsumed = false; initialContextDelivered = false;
+        deadline = Math.min(deadline, Date.parse(budget.deadlineAt), ...(ownership.current?.previews ?? []).map(value => Date.parse(value.expiresAt)));
+        transport.setDeadline(deadline); transport.setSignal(input.signal);
+        await bridge.rebind(input); initializeRun();
+        observation = createDshExecutionObserver({ driver: namespace, runId: input.runId, sessionId: () => sessionId, emit: input.observeExecutionState });
+        liveInputs.clear(); sawToolCall = false; initialMessageId = undefined;
+        return await runCurrent();
+      } catch (error) {
+        // Once ownership starts transferring to a new turn, even a failed bridge
+        // handshake must settle the original process tree before rejecting.
+        await close('Native handoff resume failed');
+        throw error;
+      }
       });
     },
   };
@@ -436,8 +443,14 @@ async function executeDshTurnBounded(value, input) {
             ids.forEach(id => collectedIds.add(id));
             if (liveInputs.size === inputCount && boundary === terminalSeq && nativeJobs.size && !input.signal?.aborted) {
               bridge.suspend();
-              const proposedDeadline=previewEvidence?.length?Math.min(...previewEvidence.map(value=>Date.parse(value.expiresAt))):deadline;
-              const record = validateNativeHandoff({ version:1,id:`dsh-lease-${randomUUID()}`,driver:'dsh-sdk',nativeVersion:version.version,
+              const backgroundTimeoutMs=input.nativeBackgroundTimeoutMs??30*60_000;
+              if (!Number.isSafeInteger(backgroundTimeoutMs) || backgroundTimeoutMs < 10 || backgroundTimeoutMs > 3_600_000) throw new Error('Invalid native background timeout');
+              const backgroundStartedAt=new Date().toISOString();
+              const inheritedBackgroundDeadline=input.nativeBackgroundDeadlineAt===undefined?Infinity:Date.parse(input.nativeBackgroundDeadlineAt);
+              if (Number.isNaN(inheritedBackgroundDeadline)) throw new Error('Invalid inherited native background deadline');
+              const proposedDeadline=previewEvidence?.length?Math.min(...previewEvidence.map(value=>Date.parse(value.expiresAt))):Math.min(Date.parse(backgroundStartedAt)+backgroundTimeoutMs,inheritedBackgroundDeadline,ownership.current?Date.parse(ownership.current.deadlineAt):Infinity);
+              if (proposedDeadline <= Date.now()) throw new Error('Native background handoff budget exhausted');
+              const record = validateNativeHandoff({ version:2,phase:previewEvidence?.length?'preview':'background',...(previewEvidence?.length?{}:{backgroundStartedAt}),id:`dsh-lease-${randomUUID()}`,driver:'dsh-sdk',nativeVersion:version.version,
                 ticketId:input.ticket.id,assignmentId:input.assignmentId,originRunId:input.runId,session:{driver:namespace,id:sessionId},cwd,
                 configDigest:createHash('sha256').update(JSON.stringify(binding)).digest('hex'),deadlineAt:new Date(proposedDeadline).toISOString(),guardianPids:[...guardians],jobIds:ids,
                 ...(previewEvidence?.length?{previews:previewEvidence,settledJobIds:[...settledJobs.keys()]}:{}),
@@ -449,7 +462,7 @@ async function executeDshTurnBounded(value, input) {
                 closeCollected(ids);
                 return {text:redact(finalText),sessionId,version:version.version,handoff:record};
               }
-              bridge.rebind(input);
+              await bridge.rebind(input);
             }
             accepting = role !== 'coordinator';
           }

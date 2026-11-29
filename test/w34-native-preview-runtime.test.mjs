@@ -38,7 +38,7 @@ function fixture(t,{ttlMs=1400}={}){
     assert.equal(input.nativePreviewProfiles[0].id,'preview');assert.equal(input.nativePreviewProfiles[0].command,process.execPath);
     child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});closed=once(child,'exit');await once(child,'spawn');input.registerProcess(child.pid);
     const expiresAt=new Date(Date.now()+ttlMs).toISOString();
-    record=validateNativeHandoff({version:1,id:`lease-${input.runId}`,driver:'dsh-sdk',nativeVersion:'0.2.2-alpha.2',
+    record=validateNativeHandoff({version:2,phase:'preview',id:`lease-${input.runId}`,driver:'dsh-sdk',nativeVersion:'0.2.2-alpha.2',
       ticketId:input.ticket.id,assignmentId:input.assignmentId,originRunId:input.runId,session:{driver:'dsh-sdk',id:'preview-session'},cwd:input.projectRoot,
       configDigest:'a'.repeat(64),deadlineAt:expiresAt,guardianPids:[child.pid],jobIds:['preview-job','settled-check'],settledJobIds:['settled-check'],
       previews:[{jobId:'preview-job',profileId:'preview',url:'http://127.0.0.1:1234/',commandPid:child.pid,guardianPid:child.pid,expiresAt,
@@ -57,7 +57,7 @@ function fixture(t,{ttlMs=1400}={}){
   }};
   const harnessRegistry={...base,createDriver(value,options){base.validateExecution(value,options);return driver;}};
   const runtime=createProjectAgent({projectRoot:root,execution,harnessRegistry,workspace:{mode:'worktree'},github:{repository,allowedActors:['alice'],issues:[7]},githubChannel:channel}).init();
-  runtime.configureJobs({lifecycle:'assignment',paths:['input.txt'],limits:{maxDurationMs:30000},profiles:{preview:{kind:'command',version:'1',command:process.execPath,args:['-e',''],environment:'host',allowHostExecution:true,preview:{url:'http://127.0.0.1:1234/',ttlMs:5000}}}},{expectedRevision:0});
+  runtime.configureJobs({lifecycle:'assignment',paths:['input.txt'],limits:{maxPreviewTtlMs:30000},profiles:{preview:{kind:'command',version:'1',command:process.execPath,args:['-e',''],environment:'host',allowHostExecution:true,preview:{url:'http://127.0.0.1:1234/',ttlMs:5000}}}},{expectedRevision:0});
   runtime.configureDelivery({mode:'draft-pr',automatic:false,repository,credentialMode:'native-gh',allowedPaths:['input.txt'],review:{requestReviewers:true,reviewers:['alice']},
     verify:{id:'check',version:'1',command:process.execPath,args:['-e',''],paths:['input.txt'],environment:'host',allowHostExecution:true}},{expectedRevision:0});
   t.after(async()=>{try{await runtime.stop();runtime.close();}finally{if(child&&alive(child.pid)){child.kill('SIGTERM');await closed;}rmSync(root,{recursive:true,force:true});}});

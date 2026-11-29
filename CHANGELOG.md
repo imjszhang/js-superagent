@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0-alpha.0 — 2026-11-30
+
+- Replace the manager-age job deadline with a run-scoped tool permit bound to the shared execution budget after machine admission. Completion, cancellation and stale run callbacks cannot start new work.
+- Remove `limits.maxDurationMs`. Command and child deadlines begin at job startup; assignment background settlement and preview TTL use separate explicit limits. Preserve child continuation deadlines, process ownership and request deduplication.
+- Fence phased lifecycle state at schema 17, reject obsolete settings before execution, and expose read-only job settings for stopped-project configuration replacement. Historical business results remain intact; no automatic retry or replay.
+- Apply the lifecycle contract to Codex/DSH managed tools and DSH native handoff, with bounded diagnostics and independent preview ownership. Consumer queues and batch intervals are unchanged.
+
 ## 0.16.0-alpha.0 — 2026-11-29
 
 - Add versioned explicit-request routing with host-owned original-input identity, scoped freshness checks and an opt-in coordinator mode. Legacy coordination and inferred assessments remain supported.
