@@ -22,3 +22,17 @@ jobs:
         with:
           name: npm-release-candidate
           path: release/
+  minimum-node-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.13.0
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      # Node 22's SQLite TEXT decoding differs around embedded NUL characters.
+      # Keep the advertised minimum version covered alongside the full Node 24 run.
+      - run: node --import ./test/helpers/state-home.mjs --test --test-concurrency=1 test/storage.test.mjs test/store-queries.test.mjs test/effects.test.mjs
