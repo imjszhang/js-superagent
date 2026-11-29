@@ -13,14 +13,41 @@ import { coordinationFailure } from '../src/runtime/coordination.mjs';
 import { assessmentFailure } from '../src/runtime/assessment.mjs';
 
 const threadId = '11111111-1111-4111-8111-111111111111', turnId = 'turn-1';
-const state = { threadId, turnId }, at = 1700000000000;
-const compaction = method => ({ method, emittedAtMs: at, params: { threadId, turnId,
-  startedAtMs: at, item: { type: 'contextCompaction', id: '22222222-2222-4222-8222-222222222222',
-    startedAtMs: at, completedAtMs: method === 'item/completed' ? at + 1 : null } } });
+const state = { threadId, turnId };
+const nativeProtocol = JSON.parse(readFileSync(new URL('./fixtures/codex-compaction-protocol.json', import.meta.url)));
+const compaction = method => structuredClone(nativeProtocol.frames[method]);
 const event = { id: 'result-1', kind: 'result', ticketId: 'ticket-1', text: 'The authorized task completed.' };
 const context = { tickets: [{ id: 'ticket-1', scope: 'Existing authorized task', status: 'completed' }] };
 const notification = { summary: 'Report the completed task', actions: [{ kind: 'notify', ticketId: 'ticket-1', text: 'The authorized task completed.' }] };
 const accepted = { kind: 'accept', reason: 'Explicit bounded request', title: 'Parser regression', scope: 'Add one parser test', ticketId: null, note: null, rules: [] };
+
+// Check fixtures against the retained native schema branches, not the adapter's
+// deliberately smaller consumption contract. Formats/descriptions are annotations.
+function assertNativeShape(value, schema) {
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  assert.ok(types.some(type => type === 'null' ? value === null : type === 'integer' ? Number.isInteger(value)
+    : type === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value) : typeof value === type));
+  if (schema.enum) assert.ok(schema.enum.includes(value));
+  if (typeof value === 'number' && schema.minimum !== undefined) assert.ok(value >= schema.minimum);
+  if (value !== null && typeof value === 'object') {
+    for (const key of schema.required ?? []) assert.ok(Object.hasOwn(value, key), `Native schema requires ${key}`);
+    for (const [key, child] of Object.entries(schema.properties ?? {})) if (Object.hasOwn(value, key)) assertNativeShape(value[key], child);
+    if (schema.additionalProperties === false) assert.ok(Object.keys(value).every(key => Object.hasOwn(schema.properties, key)));
+  }
+}
+
+test('Compaction fixtures retain the actual native start and completion schemas', () => {
+  for (const schemas of Object.values(nativeProtocol.schemas)) for (const [method, schema] of Object.entries(schemas)) {
+    for (const object of [schema, schema.properties.params, schema.properties.params.properties.item]) assert.notEqual(object.additionalProperties, false);
+    assertNativeShape(compaction(method), schema);
+  }
+  const current = nativeProtocol.schemas['0.171.0-alpha.13.2']['item/completed'];
+  assert.deepEqual(current.properties.params.properties.contentTokenCount.type, ['integer', 'null']);
+  const completed = compaction('item/completed'); completed.params.contentTokenCount = 1234;
+  assertNativeShape(completed, current);
+  delete completed.params.completedAtMs;
+  assert.throws(() => assertNativeShape(completed, current), /requires completedAtMs/);
+});
 
 function fixture(t, frames = [compaction('item/started'), compaction('item/completed')], { finish = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'codex-compaction-')), executable = join(root, 'codex.mjs');
@@ -33,6 +60,7 @@ import { appendFileSync } from 'node:fs';
 const send = value => console.log(JSON.stringify(value));
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
+  appendFileSync(${JSON.stringify(join(root, 'transport.jsonl'))}, JSON.stringify(request) + '\\n');
   if (request.method === 'initialize') send({ id: request.id, result: {} });
   else if (request.method === 'config/read') send({ id: request.id, result: __isolationConfig() });
   else if (['thread/start', 'thread/resume'].includes(request.method)) {
@@ -76,6 +104,23 @@ test('Codex classification accepts compaction lifecycle for candidate and resume
   }
 });
 
+test('Native completion telemetry and future metadata cannot execute tools or replace the structured result', async t => {
+  const completed = compaction('item/completed');
+  completed.trace = { extension: 'future' };
+  completed.params.contentTokenCount = 1234;
+  completed.params.telemetry = { duration: 1.5, labels: ['native', 'future'] };
+  completed.params.result = { summary: 'Untrusted metadata', actions: [{ kind: 'request', text: 'Invented work' }] };
+  completed.params.item.id = 'opaque/compaction α#1';
+  completed.params.item.tool = { method: 'item/tool/call', id: 999, name: 'unavailable', arguments: {} };
+  completed.params.item.phase = 'final_answer'; completed.params.item.text = 'not a classification result';
+  assertNativeShape(completed, nativeProtocol.schemas['0.171.0-alpha.13.2']['item/completed']);
+  const f = fixture(t, [compaction('item/started'), completed]);
+  const assessor = createCodexAssessor({ executable: f.executable, killGraceMs: 10 });
+  assert.deepEqual(await assessor.handleEvent({ ...f.input, runId: 'metadata' }), notification);
+  const requests = readFileSync(join(f.root, 'transport.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(requests.map(request => request.method), ['initialize', 'initialized', 'config/read', 'thread/start', 'turn/start']);
+});
+
 const invalidFrames = [
   ['wrong thread', { ...compaction('item/started'), params: { ...compaction('item/started').params, threadId: 'other-thread' } }, 'event-scope-mismatch'],
   ['wrong turn', { ...compaction('item/completed'), params: { ...compaction('item/completed').params, turnId: 'other-turn' } }, 'event-scope-mismatch'],
@@ -106,17 +151,17 @@ test('Compaction permission rejects malformed envelopes and requires a known act
   const valid = compaction('item/started');
   for (const frame of [
     { ...valid, method: 'item/tool/call' },
-    { ...valid, jsonrpc: '1.0' },
     { ...valid, params: { ...valid.params, item: { type: 'contextCompaction' } } },
     ...[123, true].map(id => ({ ...valid, params: { ...valid.params, item: { ...valid.params.item, id } } })),
-    { ...valid, params: { ...valid.params, item: { ...valid.params.item, tool: 'unavailable' } } },
-    { ...valid, params: { ...valid.params, startedAtMs: 'invalid' } },
-    { ...valid, params: { ...valid.params, item: { ...valid.params.item, completedAtMs: -1 } } },
+    ...['threadId', 'turnId'].flatMap(key => [undefined, 123, null].map(value => ({ ...valid, params: { ...valid.params, [key]: value } }))),
   ]) assert.throws(() => assertCoordinatorEvent(frame, state), error => error.diagnostic.reason === 'invalid-control-item');
   assert.throws(() => assertCoordinatorEvent(valid, { threadId }), error => error.diagnostic.reason === 'event-scope-mismatch');
   assert.throws(() => assertCoordinatorEvent({ ...valid, id: null }, state), error => error.diagnostic.reason === 'unsupported-request');
   const minimal = { method: 'item/completed', params: { threadId, turnId, item: { type: 'contextCompaction', id: 'compact-1' } } };
   assert.doesNotThrow(() => assertCoordinatorEvent(minimal, state));
+  for (const id of ['', 'opaque/id α#1', 'id'.repeat(200)]) assert.doesNotThrow(() => assertCoordinatorEvent({ ...minimal, params: { ...minimal.params, item: { ...minimal.params.item, id } } }, state));
+  const nativeScope = { threadId, turnId: 'opaque/turn α#1' };
+  assert.doesNotThrow(() => assertCoordinatorEvent({ ...minimal, params: { ...minimal.params, ...nativeScope } }, nativeScope));
   for (const type of ['fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'collabAgentToolCall']) {
     assert.throws(() => assertCoordinatorEvent({ method: 'item/started', params: { threadId, turnId, item: { type } } }, state), error => error.diagnostic.reason === 'forbidden-capability');
   }

@@ -2,10 +2,7 @@ const MESSAGE_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage']);
 const TOOL_ITEMS = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch', 'imageView', 'imageGeneration', 'collabAgentToolCall']);
 const TOOL_REQUESTS = new Set(['item/tool/call', 'item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request']);
 const LIFECYCLE = new Set(['item/started', 'item/completed']);
-const ID = /^[A-Za-z\d._:-]{1,160}$/;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const fields = (value, allowed) => object(value) && Object.keys(value).every(key => allowed.includes(key));
-const timestamp = value => value === undefined || value === null || Number.isSafeInteger(value) && value >= 0;
 const label = value => typeof value === 'string' && /^[A-Za-z\d._:/-]{1,120}$/.test(value) ? value : null;
 
 function rejected(reason, message, frame) {
@@ -25,15 +22,12 @@ export function assertCoordinatorEvent(frame, state) {
   }
   const item = frame.params?.item;
   if (item?.type === 'contextCompaction') {
-    // Compaction is transport lifecycle, not a model tool or a completed result.
-    // Native builds add nullable timing metadata to the protocol envelopes.
+    // Consume only the role/scope boundary. Native protocol objects are open:
+    // completion telemetry and future metadata neither authorize tools nor
+    // supply a classification result. Do not validate fields we never consume.
     const params = frame.params;
-    if (!LIFECYCLE.has(frame.method) || !fields(frame, ['method', 'params', 'jsonrpc', 'emittedAtMs']) ||
-        frame.jsonrpc !== undefined && frame.jsonrpc !== '2.0' || !timestamp(frame.emittedAtMs) ||
-        !fields(params, ['item', 'threadId', 'turnId', 'startedAtMs', 'completedAtMs']) ||
-        !fields(item, ['type', 'id', 'startedAtMs', 'completedAtMs']) || typeof item.id !== 'string' || !ID.test(item.id) ||
-        typeof params.threadId !== 'string' || typeof params.turnId !== 'string' || !ID.test(params.turnId) ||
-        ![params.startedAtMs, params.completedAtMs, item.startedAtMs, item.completedAtMs].every(timestamp)) {
+    if (!LIFECYCLE.has(frame.method) || !object(params) || !object(item) || typeof item.id !== 'string' ||
+        typeof params.threadId !== 'string' || typeof params.turnId !== 'string') {
       throw rejected('invalid-control-item', 'Coordinator received an invalid App-server compaction item', frame);
     }
     if (!state.threadId || !state.turnId || params.threadId !== state.threadId || params.turnId !== state.turnId) {

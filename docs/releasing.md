@@ -2,7 +2,9 @@
 
 ## Current status
 
-Version `0.15.0-alpha.22` was published on 2026-11-29 through GitHub trusted publishing and is available on the `alpha` dist-tag. It fixes Codex coordinator compatibility with normal `contextCompaction` lifecycle notifications while preserving tool isolation, scoped event validation and inspection-only handling for rejected protocol events. See [the Codex adapter](codex-driver.md#执行与恢复) and the [publication record below](#0150-alpha22-publication). Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
+Version `0.15.0-alpha.23` is a source candidate. It corrects alpha.22's overstrict validation of unused metadata on Codex compaction notifications. It consumes only the lifecycle method, item type, string identifiers, active thread/turn and absence of an RPC request ID; native open-object extensions cannot invoke tools or replace the structured decision. Candidate preparation does not establish publication, deployment or restored notification delivery.
+
+Version `0.15.0-alpha.22` was published on 2026-11-29 through GitHub trusted publishing. Subsequent live acceptance found that its closed field list still rejected a valid completed notification containing `contentTokenCount: null`; the precise limitation is retained in its [publication record below](#0150-alpha22-publication). See [the Codex adapter](codex-driver.md#执行与恢复) for the corrected protocol contract. Publication does not automatically upgrade deployed projects or change a consumer's business schedule.
 
 Version `0.15.0-alpha.21` introduced the [existing-state observer](project-observer.md), which reuses a read-only session without initializing or recovering execution state. Native file events remain hints; the host owns periodic reconciliation and invalid-session recovery. Its [publication record below](#0150-alpha21-publication) identifies the exact source, workflow, archive and verification evidence.
 
@@ -27,7 +29,7 @@ The CI workflow performs the same preparation and retains an artifact. It cannot
 
 Update CHANGELOG, then use `npm version <exact-version> --no-git-tag-version` so package.json and package-lock.json agree. Keep prereleases on alpha/beta/rc as appropriate in publishConfig.tag; only a stable release uses latest. Run preparation, commit and push, and regenerate the final artifact from that commit. Do not reuse a version that already exists on npm.
 
-Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.22 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
+Git release tags use `v<package.version>`; `RELEASE_TAG=v0.15.0-alpha.23 npm run check:release` checks agreement for this version. For the next release, substitute its new, unpublished version. After trusted publication succeeds, create the annotated tag and GitHub prerelease for the workflow's exact source commit and artifact, not a later main commit.
 
 ## Trusted publishing from GitHub
 
@@ -181,3 +183,11 @@ Validation was kept separate by scope:
 The original local parallel Node run recorded **1,818 passes, 9 failures and 11 cancellations out of 1,838**, with no skips. All **14** affected, unchanged test files were rerun serially without editing assertions or timeouts: **101/104 passed**, with no cancellations or skips; only the three previously observed native-file-event tests in `test/state-watch.test.mjs` remained failed on that host. The core, SQLite and package checks passed separately. These local limits remain separate from the fully passing official release preparation.
 
 This release changes only the Codex coordinator's protocol-event handling and diagnostics. It preserves the existing coordination-context freshness checks and retry policy. Deployment, recovery of an already failed notification, real channel delivery and consumer business schedules require their own acceptance records.
+
+Subsequent live acceptance exposed a gap in alpha.22: a valid `item/started` compaction event passed, but the corresponding `item/completed` event failed inspection with `invalid-control-item`. The only field outside its closed params list was `contentTokenCount: null`; removing just that field in isolated predicate replay made the same completion pass. No classification action or delivery receipt was produced by that failed recovery. The actual Codex `0.171.0-alpha.13.2` generated schema defines this optional nullable integer, requires a distinct completion timestamp, and leaves notification/item objects open. Alpha.22's synthetic completion fixture had only changed the start frame's method and missed that native completion shape. Its successful historical tests and publication checks remain valid records of their narrower coverage, not proof of restored live delivery. Alpha.23 addresses this compatibility gap with native-schema-derived start/completion fixtures and a minimal consumption contract; it does not change the separate coordination freshness or retry policy.
+
+## 0.15.0-alpha.23 candidate validation
+
+On 2026-11-29, focused compaction/coordinator/work-event tests passed **30/30** on Node 24; the **14/14** compaction tests also passed on minimum-supported Node **22.13.0**. Both runs had zero failures, cancellations and skips. The fixtures cover the actual native start/completion schemas, nullable and integer completion telemetry, ignored future metadata, unchanged structured-result selection, forbidden tools/requests, foreign scope, inspection-only failures and cancellation cleanup. No real model or channel was invoked by these checks.
+
+The core and SQLite suites each passed **154/154**; release metadata and public-documentation checks passed **5/5**. Release consistency, upstream provenance, declaration checks and clean-package smoke also passed. The previously recorded local full-suite/native-file-event limitations above remain historical evidence; this candidate's local verification did not repeat that full suite. Official PR and publishing preparation must still pass the unchanged full release checks before publication. Candidate tests do not establish restored live notification delivery.
