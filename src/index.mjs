@@ -1616,14 +1616,24 @@ export class ProjectRuntime {
       discovery:'Only this event and its target are included. Other work is not absent; use bounded reads when necessary.',
       materialSources:provenance.ticketIds,materialMetadataSources:provenance.metadataTicketIds,materialContentVersions:provenance.contentVersions,
       ...(needsOperatorNotification?{operatorNotification:{required:true,eventId:event.id,ticketId:event.ticketId,channel:'feishu',hostResultDelivery:'local-only'}}:{})};
+    const verifyAuthority=(proof=provenance)=>{
+      dependencies.verifyAuthority();
+      if(event.ticketId){
+        const meta=this.#store.getMeta(`ticket:${event.ticketId}`),domain=meta&&this.#store.tickets.get(meta.domainId);
+        if(!domain||!this.#materialContextAllowed(meta,event)||!this.#policy().revalidate(domain.mandate))throw coordinationAuthorityChanged('ticket',event.ticketId);
+      }
+      try{this.#assertMaterialDisclosure([...proof.ticketIds,...proof.metadataTicketIds],materialDestination(this.#materialEventChannel(event)));}
+      catch(error){throw coordinationAuthorityChanged('material',event.id,{code:error.code??'COORDINATION_AUTHORITY_CHANGED',message:error.message});}
+      return true;
+    };
     const verifyMaterials=proof=>{
-      this.#assertMaterialDisclosure([...proof.ticketIds,...proof.metadataTicketIds],materialDestination(this.#materialEventChannel(event)));
+      verifyAuthority(proof);
       for(const id of proof.ticketIds){const previous=proof.contentVersions.find(([source])=>source===id)?.[1]??null,current=this.#materialContentVersions([id])[0][1];
         if(previous!==current||!this.#materialContentFresh([id]))throw coordinationContextChanged('material',id,previous,current,{changeKind:'material'});}
       return true;
     };
     return {context,projection,anchor,contract:workEventContextContract,version:workEventDigest(dependencies.records()),
-      verify:()=>{dependencies.verify();verifyMaterials(provenance);return true;},verifyMaterials,dependencies:()=>dependencies.records()};
+      verify:()=>{verifyAuthority();dependencies.verify();verifyMaterials(provenance);return true;},verifyAuthority,verifyMaterials,dependencies:()=>dependencies.records()};
   }
   #coordinationContext(event) {
     const destination = materialDestination(this.#materialEventChannel(event)), materialScope = this.#materialSessionScope([event]);
@@ -1868,12 +1878,19 @@ export class ProjectRuntime {
       if (!claimed) return true;
     } catch (error) { if (error instanceof Later) return false; throw error; }
     this.#assessmentAbort = new AbortController();
-    let materialSession,workView,callbackError;
+    let materialSession,workView,disclosedMaterials,callbackError;
+    const originalRoute=workEventDigest(this.#materialEventRoute(event));
     const guard = fn => this.#store.atomic(() => {
       const owner = this.#store.getMeta('coordinator:owner');
       if(owner?.token!==token||inbox.get(event.id)?.generation!==event.generation)throw Object.assign(coordinationAuthorityChanged('owner',event.id,{code:'COORDINATION_OWNER_CHANGED'}),{obsoleteCallback:true});
-      if(this.#stopping||this.isPaused()||this.#assessmentAbort.signal.aborted)throw coordinationAuthorityChanged('execution',event.id,{code:'COORDINATION_STOPPED'});
       if(this.#policy().version!==policyVersion)throw coordinationAuthorityChanged('policy',event.id,{previousVersion:policyVersion,currentVersion:this.#policy().version});
+      const currentRoute=workEventDigest(this.#materialEventRoute(event));
+      if(currentRoute!==originalRoute)throw coordinationAuthorityChanged('route',event.id,{previousVersion:originalRoute,currentVersion:currentRoute});
+      if(workView)workView.verifyAuthority(disclosedMaterials);
+      else if(disclosedMaterials)this.#assertMaterialDisclosure([...disclosedMaterials.ticketIds,...disclosedMaterials.metadataTicketIds],materialDestination(this.#materialEventChannel(event)));
+      // Runtime control interrupts this attempt; it does not revoke the request.
+      // Preserve its original deadline and attempt cap when the host resumes it.
+      if(this.#stopping||this.isPaused()||this.#assessmentAbort.signal.aborted)throw coordinationContextChanged('execution-control',event.id,'running','interrupted',{changeKind:'interrupted',message:'Coordination attempt interrupted by runtime control'});
       if(workView)workView.verify();
       else if(materialSession!==undefined && this.#materialSessionScope([event])!==materialSession)throw coordinationContextChanged('material-session',event.id,materialSession,this.#materialSessionScope([event]));
       return fn(owner);
@@ -1916,7 +1933,7 @@ export class ProjectRuntime {
           this.#store.getMeta(`material-session:${sessionKey}`));
         this.#assertMaterialDisclosure([...provenance.ticketIds,...provenance.metadataTicketIds],materialDestination(this.#materialEventChannel(event)));
         if(workView)workView.verifyMaterials(provenance);
-        this.#store.setMeta(`material-session:${sessionKey}`,this.#persistMaterialProvenance(provenance));return provenance;
+        this.#store.setMeta(`material-session:${sessionKey}`,this.#persistMaterialProvenance(provenance));disclosedMaterials=provenance;return provenance;
       };
       guard(() => rememberMaterials());
       const result = await assessor.handleEvent({ event:structuredClone(modelEvent), context: structuredClone(snapshot.context), ...(workView?{contextContract:structuredClone(workView.contract)}:{}), projectRoot: this.projectRoot, runId,

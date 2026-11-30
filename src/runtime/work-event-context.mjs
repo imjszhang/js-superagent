@@ -9,6 +9,16 @@ export const workEventDigest = value => createHash('sha256').update(JSON.stringi
 /** Host-owned reads, never a model's claim about which information it used. */
 export function createWorkEventDependencies() {
   const entries = new Map();
+  const verify = authority => {
+    for (const entry of entries.values()) {
+      if (entry.authority !== authority) continue;
+      const { resource, id, read, version } = entry, currentVersion = workEventDigest(read());
+      if (currentVersion !== version) throw authority
+        ? coordinationAuthorityChanged(resource, id, { previousVersion: version, currentVersion })
+        : coordinationContextChanged(resource, id, version, currentVersion);
+    }
+    return true;
+  };
   return {
     read(resource, id, read, { authority = false } = {}) {
       const key = JSON.stringify([resource, id]);
@@ -17,15 +27,8 @@ export function createWorkEventDependencies() {
       entries.set(key, { resource, id, read, version, authority });
       return structuredClone(value);
     },
-    verify() {
-      for (const { resource, id, read, version, authority } of entries.values()) {
-        const currentVersion = workEventDigest(read());
-        if (currentVersion !== version) throw authority
-          ? coordinationAuthorityChanged(resource, id, { previousVersion: version, currentVersion })
-          : coordinationContextChanged(resource, id, version, currentVersion);
-      }
-      return true;
-    },
+    verifyAuthority() { return verify(true); },
+    verify() { verify(true); return verify(false); },
     records() { return [...entries.values()].map(({ resource, id, version }) => ({ resource, id, version })); },
   };
 }

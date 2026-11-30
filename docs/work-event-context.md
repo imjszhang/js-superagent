@@ -22,7 +22,7 @@ Outbox delivery retains stable event/action/receipt identities and channel dedup
 
 ## Diagnostics and retry
 
-Trusted authority/authentication failures are not retried as stale context. Only a host-established dependency conflict can request bounded context reassessment. Reads, output repair and automatic retry share the original cycle deadline and attempt limit; neither a restart nor a schema upgrade renews them.
+Trusted authority/authentication failures are not retried as stale context. Only a host-established dependency conflict or runtime interruption can request bounded reassessment. An active pause, stop or runtime abort records `execution-control/interrupted` and leaves the same event pending while its original retry budget remains. Resume or reopen uses a new generation without renewing the deadline or attempt limit; the interrupted attempt commits no actions. Current owner, policy, route and material authority are checked first, so a simultaneous revocation remains terminal and an obsolete owner cannot write a failure. Reads, output repair and automatic retry share the original cycle deadline and attempt limit; neither a restart nor a schema upgrade renews them.
 
 Failure history records bounded diagnostic identifiers, versions and attempt information without material bodies or credentials. Success clears current errors while retaining earlier failures. SDK status, CLI, HTTP and the management view distinguish historical errors from the current outcome. Reading an old completed record with residual error fields does not rewrite its history or send a new receipt.
 

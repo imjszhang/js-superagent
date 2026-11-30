@@ -211,7 +211,8 @@ test('host dependency ledger clones exposed values and separates authority from 
   let value={state:'ready'},authority='one';const view=createWorkEventDependencies();
   const exposed=view.read('ticket','one',()=>value);view.read('route','one',()=>authority,{authority:true});exposed.state='altered';
   assert.equal(view.verify(),true);value={state:'waiting'};assert.throws(()=>view.verify(),error=>error.failureKind==='stale'&&error.contextChange.resource==='ticket');
-  value={state:'ready'};authority='two';assert.throws(()=>view.verify(),error=>error.failureKind==='authority');
+  authority='two';assert.throws(()=>view.verifyAuthority(),error=>error.failureKind==='authority');
+  assert.throws(()=>view.verify(),error=>error.failureKind==='authority','authority wins even when an earlier-registered fact also changed');
 });
 
 test('producer anchors distinguish Worker, PR review, termination and general host reports',()=>{

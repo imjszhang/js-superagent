@@ -42,10 +42,11 @@ test('changed material actually disclosed to a work event rejects its generated 
   assert.equal(event.lastConflict.resource,'material-input');
 });
 
-test('material authorization withdrawal wins over a simultaneous source change',async t=>{
+for(const paused of [false,true])test(`material authorization withdrawal wins over a simultaneous source change${paused?' and runtime pause':''}`,async t=>{
   let f;
   f=await fixture(t,input=>{
     assert.match(JSON.stringify(input.context),new RegExp(secret));writeFileSync(join(f.root,'notes.md'),'Changed and revoked');
+    if(paused)f.runtime.pause();
     const settings=f.store.getMeta('materials:settings');f.store.setMeta('materials:settings',{...settings,revision:settings.revision+1,entries:[]});
     return {summary:secret,actions:[]};
   });
