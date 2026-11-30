@@ -1068,6 +1068,8 @@ export interface CoordinationConflict {resource:string|null;id:string|null;chang
 export interface CoordinationDiagnostic {
   eventId?:string;attempt?:number;generation?:number;failureKind?:CoordinationFailureKind;error?:string;retryable?:boolean;
   code?:string;runId?:string;phase?:string;nextAt?:string|null;conflict?:CoordinationConflict;
+  /** Routing runner calls initiated, including reads/repairs; not provider RPC counts. */
+  routingAttempts?:{turnCalls:number;formatCorrections:number};
   source?:'retained-event-state';recordedAt?:string;
 }
 export interface CoordinationHistoryEntry extends CoordinationDiagnostic {

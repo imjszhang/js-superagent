@@ -2,6 +2,10 @@
 
 ## Current status
 
+Version `0.18.0-alpha.2` is being prepared for trusted publication. It repairs explicit-routing field guidance and format correction while preserving original intent, authority, deadlines and consumer schedules. Publication, registry verification and deployment are not yet established by this candidate record.
+
+## Previous published version
+
 Version `0.18.0-alpha.1` was published on 2026-11-30 (Asia/Shanghai) through GitHub trusted publishing. The workflow archive, registry signature, signed provenance, clean registry consumers and GitHub Release assets have been verified; see the [publication record](#0180-alpha1-publication). It corrects the result-notification conflict caused only by the original committed Worker's cleanup lease being released. Schema 18, ordinary execution-owner observations, actual context-read dependencies and host business scheduling remain unchanged. Publication does not upgrade a deployment, retry historical work or establish real model/channel delivery.
 
 ## Earlier development status
