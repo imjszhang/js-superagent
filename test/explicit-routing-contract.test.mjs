@@ -65,7 +65,7 @@ test('defer repair preserves decision, session and original identity without acc
  assert.equal(route.kind,'defer');assert.equal(route.triggerId,null);assert.equal(turns.length,2);
  assert.equal(turns[1].session.id,'repair-session');
  assert.match(turns[1].prompt,/triggerId must be null when kind=defer/);
- assert.match(turns[1].prompt,/Preserve the routing decision and authorized intent/);
+ assert.match(turns[1].prompt,/preserve kind=defer/);
  assert.match(turns[0].prompt,/Defer and read MUST set triggerId to null/);
  assert.equal(turns[1].schema,explicitRoutingSchema);
 });
@@ -92,4 +92,26 @@ test('persisted routing counters reject invalid values and omit unrelated diagno
  }
  const value=coordinationFailureDiagnostic(event,{reason:'Failed',diagnostic:{routingAttempts:{turnCalls:3,formatCorrections:2,privateText:'omit'}}});
  assert.deepEqual(value.routingAttempts,{turnCalls:3,formatCorrections:2});
+});
+
+
+test('deadline checks do not count routing calls or repairs that never started',async()=>{
+ for(const [cutoff,expectedCalls] of [[3,0],[6,1],[9,2]]){
+  let clockReads=0,calls=0;
+  await assert.rejects(runExplicitRoute({...input(),deadlineAt:new Date(10).toISOString()},{
+   now:()=>++clockReads>=cutoff?10:0,
+   call:()=>{calls++;return result('defer',{triggerId:'original'});},
+  }),error=>{
+   assert.equal(error.code,'EXECUTION_BUDGET_EXHAUSTED');
+   assert.deepEqual(explicitRoutingDiagnostic(error),{turnCalls:expectedCalls,formatCorrections:Math.max(0,expectedCalls-1)});
+   return true;
+  });
+  assert.equal(calls,expectedCalls);
+ }
+});
+
+test('an invoked runner that throws synchronously counts as one call, without repair',async()=>{
+ const error=new Error('runner failed');let calls=0;
+ await assert.rejects(runExplicitRoute(input(),{call:()=>{calls++;throw error;}}),failure=>failure===error);
+ assert.equal(calls,1);assert.deepEqual(explicitRoutingDiagnostic(error),{turnCalls:1,formatCorrections:0});
 });

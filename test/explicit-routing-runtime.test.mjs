@@ -145,3 +145,27 @@ test('repaired defer transitions once while exhausted repair preserves failure d
   const reopened=f.open();await reopened.runNext();assert.equal(calls,repair?2:3);assert.equal(reopened.coordinationStatus().events.find(e=>e.id==='repair').routing.phase,repair?'legacy':'route');
  });
 });
+
+test('operator failure keeps routing counts when execution-control conflict replaces the route error',async t=>{
+ let calls=0,f;
+ f=fixture(t,input=>runExplicitRoute(input,{call:async()=>{
+  calls++;if(calls===3)f.runtime.pause();
+  return route(input,'defer',{triggerId:input.intent.triggerIds[0]});
+ }}));
+ f.configure();f.runtime.coordinate({id:'paused-repair',text:'A request requiring full coordination'});await f.runtime.runNext();
+ const event=f.runtime.coordinationStatus().events.find(e=>e.id==='paused-repair');
+ const failure=event.history.find(item=>item.kind==='failure');
+ assert.equal(calls,3);assert.equal(event.attempts,1);assert.equal(event.failureKind,'stale');
+ assert.equal(failure.failureKind,'stale');assert.equal(failure.conflict.resource,'execution-control');
+ assert.deepEqual(failure.routingAttempts,{turnCalls:3,formatCorrections:2});
+ assert.deepEqual(f.calls.map(c=>c.kind),['route']);assert.equal(f.runtime.list().length,0);
+ const reopened=f.open();assert.deepEqual(reopened.coordinationStatus().events.find(e=>e.id==='paused-repair').history.find(item=>item.kind==='failure').routingAttempts,{turnCalls:3,formatCorrections:2});
+});
+
+test('custom router cannot inject routing call counts through error properties',async t=>{
+ const f=fixture(t,()=>{throw Object.assign(new Error('Router failed'),{routingAttempts:{turnCalls:3,formatCorrections:2}});});
+ f.configure();f.runtime.coordinate({id:'untrusted-counts',text:'One original request'});await f.runtime.runNext();
+ const event=f.runtime.coordinationStatus().events.find(e=>e.id==='untrusted-counts');
+ assert.equal(event.history.find(item=>item.kind==='failure').routingAttempts,undefined);
+ assert.equal(f.runtime.list().length,0);
+});

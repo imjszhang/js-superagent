@@ -118,27 +118,47 @@ prove host contracts, not live provider latency or downstream business delivery.
 The shared router derives prompt guidance, schema descriptions and forbidden-field
 validation from one branch contract. `defer` requires `triggerId`, `ticketId`,
 `title` and `read` to be null; the host retains the original input identity.
-`read` likewise has null action fields. Field errors name the offending field
-and require preserving the routing decision, rather than accepting work to make
-validation pass. The host never silently removes an invalid action field.
+`read` likewise has null action fields. Irrelevant-field errors name the offending
+field and require retaining that kind while repairing its fields. General repair
+preserves the original request intent, authority and explicitly authorized target,
+not a rejected decision: incomplete input can defer, an unread attachment can read
+before attaching, and a misclassified stop must retain its original stop target.
+The host never silently removes an invalid action field or accepts work to bypass
+validation.
 
 There are still at most two format corrections within the original execution
 budget. A valid defer enters full coordination; malformed output does not cause
-fallback. Read failures and authority checks remain host decisions. On failure,
-the failure-history entry’s `routingAttempts` distinguishes initiated routing runner `turnCalls`
-from `formatCorrections`; these are not provider RPC counts or outer event attempts.
+fallback. Read failures and authority checks remain host decisions. When the shared
+routing runner fails during operator coordination, the failure-history entry's
+`routingAttempts` distinguishes initiated runner `turnCalls` from
+`formatCorrections`; these are not provider RPC counts or outer event attempts.
+Counters advance only after the pre-call budget checks pass. A newer authority,
+deadline or control failure may remain the final cause without discarding counters
+from that same original route failure. Counts are host-owned and cannot be supplied
+through arbitrary error properties. Candidate assessment records are unchanged.
 No application-specific entry recognition, queue or schedule is part of this fix.
 
 ### Field-contract regression validation
 
-The synthetic regressions in `test/explicit-routing-contract.test.mjs` and
-`test/explicit-routing-runtime.test.mjs` cover every forbidden branch field,
+The synthetic regressions in `test/explicit-routing-contract.test.mjs`,
+`test/explicit-routing-repair.test.mjs` and `test/explicit-routing-runtime.test.mjs`
+cover every forbidden branch field,
 malformed defer repair with session continuity, exhausted repair without work
 creation, failure-history counters, host-read refusal and reopening completed or
-failed requests without replay. Both files pass 36 tests on Node 24 and the
-minimum supported Node 22.13. No production event is replayed by these checks.
+failed requests without replay. Additional regressions cover required branch
+changes, pre-call expiry (including either correction), synchronous runner failure,
+replaced failure causes and forged counters. No production event is replayed by
+these checks.
 
-Local full-check result (2026-11-30): release metadata, upstream hashes, build,
+Review follow-up validation (2026-11-30): Node 24 passed 128 tests covering routing,
+coordination state, execution budgets, shared harnesses and Codex/Cursor adapters.
+The minimum Node 22.13 run passed all 84 routing/state/budget tests. Build, types,
+release metadata, upstream hash checks and the clean package smoke test passed.
+The new repair test file is included in minimum-version CI. The full legacy suite
+was not rerun for this follow-up; the known prior watcher failures below remain
+unresolved and this is not a claim of a green full release check.
+
+Prior local full-check result (2026-11-30, before this review follow-up): release metadata, upstream hashes, build,
 types and syntax checks passed; legacy tests passed 2045/2047. The two failures
 were `state-watch.test.mjs` SDK watcher timeouts (`State change was not observed`).
 An isolated rerun and an unchanged `9d1957f` baseline both reproduced watcher

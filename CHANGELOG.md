@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Unify explicit-routing field guidance and validation across adapters. Correct malformed deferrals with precise field errors while preserving their routing decision and original host identity. Keep authority checks, two-correction limit and shared deadline unchanged.
-- Record host-owned routing call/format-correction counts separately from outer coordination attempts. Add synthetic field-contract, deferral-repair and read-failure regressions.
+- Record host-owned routing call/format-correction counts separately from outer coordination attempts. Count only initiated calls after budget checks and retain counts when a newer failure cause takes priority.
+- Preserve original intent and authority during repair while allowing host-required branch changes; retain the kind for irrelevant-field corrections. Cover incomplete input, unread targets, explicit stops, expiry boundaries and failure-cause replacement in synthetic regressions.
 
 ## 0.18.0-alpha.1 — 2026-11-30
 

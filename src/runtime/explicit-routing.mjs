@@ -62,8 +62,10 @@ export async function runExplicitRoute(input,{call,timeoutMs=120000,maxReads=3,m
   const check=()=>budget.check('explicit-routing');
   try {
   for(;;){
-    check();let value;turnCalls++;if(correction!==undefined)formatCorrections++;
-    try{value=validateExplicitRoute(await call({facts,remainingMs:budget.remaining('explicit-routing'),correction,turn:reads,corrections}),input,targets);}
+    check();let value;
+    const remainingMs=budget.remaining('explicit-routing');
+    turnCalls++;if(correction!==undefined)formatCorrections++;
+    try{value=validateExplicitRoute(await call({facts,remainingMs,correction,turn:reads,corrections}),input,targets);}
     catch(error){if(!(error instanceof WorkEventOutputError)||++corrections>2)throw error;correction=error.message;continue;}
     if(!['read','defer'].includes(value.kind)){budget.checkResult(value,'routing-result');return value;}
     check();if(value.kind==='defer')return value;
