@@ -1,10 +1,25 @@
 import { createHash } from 'node:crypto';
 import { coordinationAuthorityChanged, coordinationContextChanged } from './coordination.mjs';
+import { ticketBusinessStatus } from './ticket-observation.mjs';
 
 export const workEventContextVersion = 1;
 export const workEventContextContract = Object.freeze({ kind: 'work-event', version: workEventContextVersion });
 export const isWorkResultEvent = event => event?.requiresCoordination === true && ['result', 'report', 'ended'].includes(event.kind);
 export const workEventDigest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+/** A proven terminal producer's cleanup is not new work for its result notice. */
+export function workEventTicketStatus(store, meta, anchor) {
+  const completedProducer = anchor?.kind === 'worker' && ['ready', 'dropped', 'blocked', 'failed'].includes(anchor.reportState) &&
+    ['domainId', 'assignmentId', 'runId'].every(key => typeof anchor[key] === 'string' && anchor[key].length > 0);
+  const active = store.listMeta('execution').some(({ key, value }) => {
+    if (key !== 'execution' && !/^execution:\d+$/.test(key) || value.publicId !== meta.id) return false;
+    const producerCleanup = completedProducer && value.ticketId === anchor.domainId &&
+      value.assignmentId === anchor.assignmentId && value.runId === anchor.runId &&
+      value.resultCommitted === true && !value.backgroundHeld;
+    return !producerCleanup;
+  });
+  return active ? 'running' : ticketBusinessStatus(store, meta);
+}
 
 /** Host-owned reads, never a model's claim about which information it used. */
 export function createWorkEventDependencies() {
