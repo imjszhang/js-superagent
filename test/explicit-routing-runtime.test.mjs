@@ -27,7 +27,7 @@ test('explicit operator request creates one original-linked ticket without candi
  const event=f.runtime.coordinationStatus().events.find(e=>e.id==='one');assert.equal(event.status,'completed');assert.equal(event.receipts[0].kind,'route');
  assert.equal(f.runtime.getDomainTicket(f.runtime.list()[0].id).mandate.scope,'Implement the requested feature');
  f.runtime.coordinate({id:'one',text:'Implement the requested feature'});await f.runtime.runNext();assert.equal(f.runtime.list().length,1);
- const s=f.store();assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,17);assert.equal(s.getMeta(`assessment-origin:${event.routing.triggerId}`).eventId,'one');s.close();
+ const s=f.store();assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,18);assert.equal(s.getMeta(`assessment-origin:${event.routing.triggerId}`).eventId,'one');s.close();
 });
 test('unrelated ticket observation changes do not stale an independent operator route',async t=>{
  let f,target;f=fixture(t,input=>{if(target){const s=f.store();const meta=s.getMeta(`ticket:${target}`);s.setMeta(`ticket:${target}`,{...meta,updatedAt:new Date().toISOString(),executionObservation:{state:'active',at:new Date().toISOString()}});s.close();}return route(input);});
@@ -81,7 +81,7 @@ test('source defer persists its effective deadline and enters legacy assessment 
 });
 test('late callbacks and swallowed invalid reads cannot authorize routing',async t=>{
  let stale;const f=fixture(t,input=>{stale=input.checkpoint;try{input.readContext({resource:'credentials'});}catch{}return route(input);});f.configure();
- f.runtime.coordinate({id:'invalid-read',text:'Original work'});await f.runtime.runNext();assert.equal(f.runtime.list().length,0);assert.throws(()=>stale({id:'late'}),/Stale/);
+ f.runtime.coordinate({id:'invalid-read',text:'Original work'});await f.runtime.runNext();assert.equal(f.runtime.list().length,0);assert.throws(()=>stale({id:'late'}),error=>error.code==='COORDINATION_OWNER_CHANGED'&&error.obsoleteCallback===true&&error.retryable===false);
 });
 test('missing-record and search membership dependencies remain stale guards',async t=>{
  let f;f=fixture(t,input=>{input.readContext({resource:'tickets',query:'new-member'});f.runtime.submit({id:'appeared',text:'new-member created while routing'});return route(input);});f.configure();
@@ -129,5 +129,5 @@ test('operator defer continues directly into assessment and only explicit manual
 test('a human-stopped operator attachment is an authority refusal before read-set refresh',async t=>{
  let f,target;f=fixture(t,input=>{input.readContext({resource:'tickets',recordId:target});f.runtime.cancel(target);return route(input,'attach',{ticketId:target});});f.configure();target=f.runtime.submit({text:'Existing work'}).id;
  f.runtime.coordinate({id:'revoked-target',text:`Add this requested input to ${target}`});await f.runtime.runNext();
- const event=f.runtime.coordinationStatus().events.find(item=>item.id==='revoked-target');assert.equal(event.status,'failed');assert.equal(event.failureKind,'inspection');assert.equal(event.lastConflict.resource,'target');assert.equal(event.lastConflict.retryable,false);assert.equal(f.runtime.list().length,1);
+ const event=f.runtime.coordinationStatus().events.find(item=>item.id==='revoked-target');assert.equal(event.status,'failed');assert.equal(event.failureKind,'authority');assert.equal(event.lastConflict.resource,'target');assert.equal(event.lastConflict.retryable,false);assert.equal(f.runtime.list().length,1);
 });

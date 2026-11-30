@@ -18,6 +18,7 @@ function fixture(t) {
   const harnessRegistry = createHarnessRegistry({ adapters: [{ id: adapter, version: '1', roles: ['worker', 'coordinator'], validate: value => value,
     createDriver: () => ({ reportVersion: 2, async run() { runs++; return structuredClone(ready); } }),
     createAssessor: () => ({
+      workEventContextVersion: 1,
       async assess() { return { kind: 'ignore', reason: 'No unrelated new work', rules: [] }; },
       async handleEvent(input) { calls.push(structuredClone(input.event)); return onEvent(input); },
     }),

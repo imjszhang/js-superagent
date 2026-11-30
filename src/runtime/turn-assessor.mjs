@@ -16,6 +16,7 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
     [EXECUTION_TIMEOUT_MS]: config.timeoutMs,
     config: structuredClone(config),
     explicitRoutingVersion,
+    workEventContextVersion: 1,
     async routeExplicit(input) {
       let session;
       return runExplicitRoute(input, { timeoutMs: Math.min(config.timeoutMs, input.timeoutMs ?? config.timeoutMs),

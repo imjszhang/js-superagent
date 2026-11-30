@@ -20,7 +20,7 @@ export function createCoordinationReader(store, { ticketCard, projectFacts = () 
         messages: (meta.messages ?? []).map(({ text, at, triggerId, superseded, feedback }) => ({ text, at, triggerId, superseded, feedback })) };
       return [{ id: meta.id, value: ticketValue(meta, domain, value), card: ticketCard(meta, domain) }];
     });
-    if (!allowSharedRecords) return [];
+    if (!(typeof allowSharedRecords==='function'?allowSharedRecords():allowSharedRecords)) return [];
     return store.db.prepare(`SELECT id,data FROM ${tables[resource]} ORDER BY id`).all().map(row => ({ id: row.id, value: JSON.parse(row.data) }));
   }
   function calculate(request, includeText = true) {

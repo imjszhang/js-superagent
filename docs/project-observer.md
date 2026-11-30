@@ -2,7 +2,7 @@
 
 `openProjectObserver({ projectRoot })` opens one reusable, read-only session for an already initialized project. `projectObserverCapabilities()` returns `{ version: 1 }`. Consumers can require this capability without constructing an execution runtime.
 
-The observer does not call `init()`, create configuration/state, adopt an identity, migrate a schema, recover work, publish facts, or start a Worker, coordinator, channel or polling loop. It supports existing schema 14 and 15 with matching configuration, local instance identity and database identity. A legacy project missing this binding requires an explicit stopped-project upgrade. SQLite may use its normal WAL/SHM coordination files; the observer performs no application/schema writes.
+The observer does not call `init()`, create configuration/state, adopt an identity, migrate a schema, recover work, publish facts, or start a Worker, coordinator, channel or polling loop. It supports existing schemas 14, 15, 16, 17 and 18 with matching configuration, local instance identity and database identity. A legacy project missing this binding requires an explicit stopped-project upgrade. SQLite may use its normal WAL/SHM coordination files; the observer performs no application/schema writes.
 
 ```javascript
 import { openProjectObserver } from 'js-superagent';
@@ -38,3 +38,5 @@ Every query validates project location, configuration/instance identity, the dat
 For bounded eventual refresh, the host owns a safety interval, serial reconciliation, timing/error diagnostics and shutdown. An interval is a trigger bound; actual freshness also includes queued work and check duration. This observation interval must not change a business batch's execution schedule.
 
 The observer also exposes `readJobsSettings()` for a detached, read-only configuration snapshot (`revision`, `settings`, optional `at`). It may return obsolete saved fields for an explicit maintenance plan; it never normalizes or replaces them. Schema 17 is supported. A writer must recheck the current revision and stopped state before applying any replacement.
+
+Schema 18 adds the scoped work-event execution contract. The observer remains a read-only ticket/host-fact API; it does not expose or repair coordination history. Use the SDK/CLI coordination status for current versus historical errors. The database version does not change the version-15 material capability contract. See [work-result coordination](work-event-context.md).

@@ -888,7 +888,9 @@ async function loadCoordination(){
     const entry=node('details');entry.append(node('summary',`${({pending:'待处理',completed:'已处理',recorded:'已记录',unsupported:'执行端暂不支持',failed:'需要检查'})[event.status]??event.status} · ${date(event.createdAt)}`),node('pre',event.text));
     if(event.result?.summary)entry.append(node('p',event.result.summary));
     for(const receipt of event.receipts??[])if(receipt.result?.operationId)entry.append(node('p',actionMessage(receipt.result)));
-    if(event.error)entry.append(node('p',event.error,'error'));
+    if(event.error && (['failed','unsupported'].includes(event.status) || event.status==='pending' && !event.attemptActive))entry.append(node('p',event.error,'error'));
+    if(event.status==='pending' && event.attemptActive)entry.append(node('p',event.history?.length?'本次协调正在处理；此前记录见处理记录。':'本次协调正在处理。','subtle'));
+    if(event.historicalDiagnostics?.length){const previous=node('details');previous.append(node('summary','历史诊断（非当前失败）'),node('pre',JSON.stringify(event.historicalDiagnostics,null,2)));entry.append(previous);}
     if(event.attempts)entry.append(node('p',`已尝试 ${event.attempts} 次${event.status==='pending'&&event.nextAt?`；最早继续 ${date(event.nextAt)}`:''}`,'subtle'));
     if(event.readSet?.length)entry.append(node('p',`已补读 ${event.readSet.length} 组相关记录`,'subtle'));
     if(['failed','unsupported'].includes(event.status)){const retry=node('button','修复后重新入队');retry.addEventListener('click',()=>act(retry,async()=>{const result=await api('/api/coordination/retry',{id:event.id});await loadCoordination();return result;}));entry.append(retry);}

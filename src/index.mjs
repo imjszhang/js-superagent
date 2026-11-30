@@ -22,7 +22,8 @@ import { deferPullFeedback, pendingPullFeedback, completePullFeedback, unlinkPul
 import { pullAttachReady, holdPullLink, claimPullLink, completePullLink, pendingPullLinks } from './runtime/pull-link-required.mjs';
 import { createDatabaseBackupSync, inspectDatabase } from './database-maintenance.mjs';
 import { executorMigration } from './harness/migration.mjs';
-import { CoordinationInbox, normalizeWorkRetry, coordinationFailure } from './runtime/coordination.mjs';
+import { CoordinationInbox, normalizeWorkRetry, coordinationFailure, coordinationContextChanged, coordinationAuthorityChanged, completeCoordinationEvent, coordinationEventView } from './runtime/coordination.mjs';
+import { createWorkEventDependencies, workEventAnchor, workEventContextContract, workEventModelFacts, workEventDigest, isWorkResultEvent } from './runtime/work-event-context.mjs';
 import { normalizeUIEvidence, uiTree, uiEvidenceRequired, captureUIEvidence, validateUIEvidence, readUIEvidencePNG } from './runtime/ui-evidence.mjs';
 import { managementRevision, normalizeManagementIntent, managementCommand } from './runtime/operator-management.mjs';
 import { assessmentFailure } from './runtime/assessment.mjs';
@@ -263,7 +264,7 @@ export class ProjectRuntime {
           if (!ticketId) return;
           this.#coordinationInbox().enqueue({ id: `domain:${createHash('sha256').update(JSON.stringify(event)).digest('hex')}`,
             kind: event.type === 'ticket.ended' ? 'ended' : 'subscription', ticketId,
-            text: `${event.type}: ${JSON.stringify(event.data)}`.slice(0,16000), references: { domainEvent: event.type } });
+            text: `${event.type}: ${JSON.stringify(event.data)}`.slice(0,16000), references: { domainEvent: event.type, domainId:event.data.ticketId } });
         },
         scope: { scope: input => input.source === 'local' || (input.source === 'github' && this.#githubListened(input.meta))
           ? { listened: true, observed: this.#coordinator.current().policy.mode !== 'off' } : this.#policy().scope(input) },
@@ -351,7 +352,12 @@ export class ProjectRuntime {
         {id:'project-materials-v14',from:14,to:15,up(db){
           db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.15.0-alpha.0'));
         }},{id:'explicit-routing-v1',from:15,to:16,up(db){db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.16.0-alpha.0'));}},
-        {id:'phased-job-lifecycle',from:16,to:17,up(db){db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.17.0-alpha.0'));}}],
+        {id:'phased-job-lifecycle',from:16,to:17,up(db){db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.17.0-alpha.0'));}},
+        {id:'work-event-context-v1',from:17,to:18,up(db){
+          // Event facts, attempts, deadlines, native history and receipts remain intact.
+          // Pending work adopts the new context contract only on its next valid attempt.
+          db.prepare('INSERT OR REPLACE INTO kv(key,data) VALUES (?,?)').run('runtime:minimum-version',JSON.stringify('0.18.0-alpha.0'));
+        }}],
       assertStopped:()=>!this.#loop && !this.#busy && !this.#executions().length });
   }
   #blocksExecutionAcquisition(name) {
@@ -359,7 +365,7 @@ export class ProjectRuntime {
     // recorded until they exit; recovery refuses new work without treating them as a second execution.
     return !(name.endsWith(':sync-lock') || name.startsWith('effect:github-webhook:') || name.startsWith('managed-job:'));
   }
-  #prepareMachine({adoptLegacy=false,targetSchema=17}={}) {
+  #prepareMachine({adoptLegacy=false,targetSchema=18}={}) {
     this.#db(); this.#machine.writable();
     if(!adoptLegacy && this.getJobsSettings().settings) normalizeManagedJobsSettings(this.getJobsSettings().settings, {harnessRegistry:this.#harnessRegistry});
     if(!inspectProjectIdentity(this.projectRoot,this.projectId).initialized && !adoptLegacy)throw Object.assign(new Error('Run upgrade on the stopped legacy project before enabling multi-project execution'),{code:'PROJECT_IDENTITY_ADOPTION_REQUIRED'});
@@ -853,7 +859,7 @@ export class ProjectRuntime {
   coordinationStatus() {
     const inbox = this.#coordinationInbox();
     return { mode: this.#coordinator.current().workflowMode ?? 'candidates', active: !!this.#assessing,
-      pending: inbox.pending({ dueOnly: false }).length, events: inbox.list({ limit: 100 }) };
+      pending: inbox.pending({ dueOnly: false }).length, events: inbox.list({ limit: 100 }).map(coordinationEventView) };
   }
   coordinate({ text, id = randomUUID(), management } = {}) {
     nonempty(text, 'text'); nonempty(id, 'id');
@@ -928,7 +934,7 @@ export class ProjectRuntime {
     nonempty(id, 'id');
     const inbox = this.#coordinationInbox(), event = inbox.get(id);
     if (!event) throw new Error('Coordination event not found');
-    if (event.status === 'completed') return event;
+    if (event.status === 'completed') return coordinationEventView(event);
     if (this.#stopping || this.#assessing) throw new Error('Stop active coordination before retrying an event');
     const owner = this.#store.getMeta('coordinator:owner');
     if (owner && (!ownerIsDead(owner) || !guardiansExited(owner))) throw new Error('Coordinator still owns live processes; inspect before retrying');
@@ -1362,9 +1368,10 @@ export class ProjectRuntime {
   listHostFacts(filters={}) { return hostFactRows(this.#db(),filters).map(row=>structuredClone(row.record)); }
   #projectFactsAllowed(event) { return this.#recoveryOperatorAllowed(event) && !!this.#materialEventRoute(event); }
   #coordinationProjectFacts(event) { return this.#projectFactsAllowed(event)?hostFactRows(this.#store,{scope:'project'}).map(row=>row.record):[]; }
-  #coordinationHostFacts(meta,domain,event) {
+  #coordinationHostFacts(meta,domain,event,identity) {
     const values=[],proofs=[];
     for(const row of hostFactRows(this.#store,{scope:'ticket',ticketId:meta.id})) {
+      if(identity && (row.record.domainId!==identity.domainId || identity.assignmentId && row.record.assignmentId!==identity.assignmentId))continue;
       const historical=row.record.domainId!==domain.id || row.record.assignmentId!==latestAssignment(domain)?.id || row.proof?.historical;
       const proof=this.#materialProvenance(row.proof);
       try { this.#assertMaterialDisclosure([...proof.ticketIds,...proof.metadataTicketIds],materialDestination(this.#materialEventChannel(event))); } catch {continue;}
@@ -1483,7 +1490,7 @@ export class ProjectRuntime {
     const meta = this.#meta(action.ticketId), domain = this.#store.tickets.get(meta.domainId);
     if (!this.#ticketRecoveryAuthority(meta, domain, event)) throw new Error('Ticket recovery is no longer authorized');
     const card = this.#ticketRecoveryCard(meta, domain, event);
-    if (card.version !== action.expectedVersion) throw new Error('Coordination context or policy changed; reassessment required');
+    if (card.version !== action.expectedVersion) throw coordinationContextChanged('ticket-recovery',action.ticketId,action.expectedVersion,card.version);
     let status, message;
     if (card.reason === 'in-progress') { status = 'in-progress'; message = `工单 ${meta.id} 已在执行或恢复队列中，无需重复启动。`; }
     else if (card.reason === 'already-completed') { status = 'already-completed'; message = `工单 ${meta.id} 已完成，无需重新执行。`; }
@@ -1556,7 +1563,7 @@ export class ProjectRuntime {
     const card = this.#coordinationRequestCard(action.triggerId, event);
     if (!card || !this.#recoveryOperatorAllowed(event)) throw new Error('Request recovery is no longer authorized');
     let status, message;
-    if (card.recovery.version !== action.expectedVersion) throw new Error('Coordination context or policy changed; reassessment required');
+    if (card.recovery.version !== action.expectedVersion) throw coordinationContextChanged('request-recovery',action.triggerId,action.expectedVersion,card.recovery.version);
     if (card.recovery.reason === 'already-owned') { status = 'already-owned'; message = `原请求已关联工单 ${(card.ownerTicketIds ?? [card.ticketId]).join('、')}，无需重复建单。`; }
     else if (card.recovery.reason === 'in-progress') { status = 'in-progress'; message = '原请求已经在排队或评估中，无需重复启动。'; }
     else if (!card.recovery.allowed) { status = 'blocked'; message = `暂时不能重新评估原请求（${card.recovery.reason}），需要先核对相关条件。`; }
@@ -1566,6 +1573,57 @@ export class ProjectRuntime {
     this.#outbox.send({ id: action.id, kind: 'reply', ...(card.ticketId ? { ticketId: card.ticketId } : {}),
       channel: feishu ? operatorReplyChannel(feishu, event.source.chatId, event.source.messageId) : { source: 'local', thread: event.id, address: {} }, text: message });
     return { triggerId: action.triggerId, status, ticketId: card.ticketId ?? null, receiptId: action.id, reason: card.recovery.reason };
+  }
+  #workEventContext(event) {
+    const dependencies=createWorkEventDependencies();
+    const readAuthority=()=>({policy:this.#policy().version,coordinator:this.#coordinator.current().version,
+      prompt:new PromptRegistry(this.#store).current().version,materials:this.getMaterialSettings().revision,
+      route:this.#materialEventRoute(event),destination:materialDestination(this.#materialEventChannel(event))});
+    const authority=dependencies.read('authority',event.id,readAuthority,{authority:true});
+    if(!authority.route)throw coordinationAuthorityChanged('route',event.id);
+    const anchor=dependencies.read('report-source',event.id,()=>workEventAnchor(this.#store,event));
+    const projection=dependencies.read('material-input',event.id,()=>this.#materialEventProjection(event));
+    dependencies.read('event-proof',event.id,()=>this.#store.getMeta(`material-event:${event.id}`)??null,{authority:true});
+    const tickets=[];
+    if(event.ticketId) {
+      const card=()=>{
+        const meta=this.#store.getMeta(`ticket:${event.ticketId}`),domain=meta&&this.#store.tickets.get(meta.domainId);
+        if(!domain)throw coordinationAuthorityChanged('ticket',event.ticketId,{code:'WORK_EVENT_TARGET_UNAVAILABLE'});
+        if(!this.#materialContextAllowed(meta,event)||!this.#policy().revalidate(domain.mandate))throw coordinationAuthorityChanged('ticket',event.ticketId);
+        const base=this.#coordinationTicketCard(meta,domain,event,this.#materialTicketProvenance(meta),false);
+        const assignment=latestAssignment(domain),historical=domain.id!==anchor.domainId || !!anchor.assignmentId&&assignment?.id!==anchor.assignmentId || !!anchor.runId&&meta.runId!==anchor.runId;
+        const host=this.#coordinationHostFacts(meta,domain,event,{domainId:anchor.domainId,assignmentId:anchor.assignmentId??assignment?.id});
+        const values=[];
+        for(const value of host.values){if(Buffer.byteLength(JSON.stringify([...values,value]))>2400)break;values.push(value);}
+        const provenance=this.#materialProvenance(this.#materialCardProvenance(base),host.provenance);
+        // No full domain fingerprint, recovery token, heartbeat or updatedAt.
+        // The event's own result and the target's current state remain distinct.
+        return {id:meta.id,domainId:domain.id,status:base.status,scope:base.scope,
+          reportState:base.reportState,summary:historical?null:base.summary,attention:base.attention,question:base.question,ended:base.ended,
+          operatorTicket:base.operatorTicket,materialProjectionVersion:base.materialProjectionVersion,
+          materialState:base.materialState,materialNotice:base.materialNotice,
+          execution:{assignmentId:assignment?.id??null,runId:meta.executionIdentity?.domainId===domain.id&&meta.executionIdentity?.assignmentId===assignment?.id?meta.executionIdentity.runId:null},
+          eventSource:{...anchor,historical},hostFacts:values,omittedHostFacts:host.values.length-values.length,
+          hostReference:this.#hostReference(meta),hostReferenceOrigin:meta.hostReference?{domainId:meta.hostReferenceDomainId,assignmentId:meta.hostReferenceAssignmentId}:null,
+          ...this.#materialCardFields(provenance)};
+      };
+      tickets.push(dependencies.read('ticket',event.ticketId,card));
+    }
+    const provenance=this.#materialProvenance(projection,...tickets.map(card=>this.#materialCardProvenance(card)));
+    const target=tickets[0],needsOperatorNotification=!!this.#operatorFeishu()&&target?.operatorTicket&&event.requiresCoordination&&
+      (event.kind==='result'||event.kind==='report'&&['blocked','failed'].includes(event.references?.reportState));
+    const context={tickets,projectFacts:[],recentEvents:[],scope:'work-event',
+      discovery:'Only this event and its target are included. Other work is not absent; use bounded reads when necessary.',
+      materialSources:provenance.ticketIds,materialMetadataSources:provenance.metadataTicketIds,materialContentVersions:provenance.contentVersions,
+      ...(needsOperatorNotification?{operatorNotification:{required:true,eventId:event.id,ticketId:event.ticketId,channel:'feishu',hostResultDelivery:'local-only'}}:{})};
+    const verifyMaterials=proof=>{
+      this.#assertMaterialDisclosure([...proof.ticketIds,...proof.metadataTicketIds],materialDestination(this.#materialEventChannel(event)));
+      for(const id of proof.ticketIds){const previous=proof.contentVersions.find(([source])=>source===id)?.[1]??null,current=this.#materialContentVersions([id])[0][1];
+        if(previous!==current||!this.#materialContentFresh([id]))throw coordinationContextChanged('material',id,previous,current,{changeKind:'material'});}
+      return true;
+    };
+    return {context,projection,anchor,contract:workEventContextContract,version:workEventDigest(dependencies.records()),
+      verify:()=>{dependencies.verify();verifyMaterials(provenance);return true;},verifyMaterials,dependencies:()=>dependencies.records()};
   }
   #coordinationContext(event) {
     const destination = materialDestination(this.#materialEventChannel(event)), materialScope = this.#materialSessionScope([event]);
@@ -1773,9 +1831,9 @@ export class ProjectRuntime {
         this.#store.setMeta(`material-message:${receiptId}`,{revision:this.getMaterialSettings().revision,destination:materialDestination(channel),route:this.#materialRoute(channel),...this.#persistMaterialProvenance(proof)});
         this.#outbox.send({id:receiptId,kind:'reply',...(ticketId?{ticketId}:{}),channel,text});
         const current=this.#coordinationInbox().get(event.id);
-        this.#store.setMeta(`coordination:event:${event.id}`,{...current,status:'completed',attemptActive:false,completedAt:this.#now(),
+        this.#store.setMeta(`coordination:event:${event.id}`,completeCoordinationEvent(current,{completedAt:this.#now(),
           result:{summary:result.reason,actions:[]},routing:{...current.routing,result,triggerId:trigger.id,decisionId:decision?.id},
-          receipts:[{id:receiptId,kind:'route',result:{triggerId:trigger.id,ticketId:ticketId??null,receiptId}}],contextVersion:view.version,readSet:view.reader.records()});
+          receipts:[{id:receiptId,kind:'route',result:{triggerId:trigger.id,ticketId:ticketId??null,receiptId}}],contextVersion:view.version,readSet:view.reader.records()}));
         return true;
       },result);
     } finally {active=false;budget.dispose();}
@@ -1793,6 +1851,7 @@ export class ProjectRuntime {
     try { assessor = options && this.#machine.driver(this.#harnessRegistry.createAssessor(options), 'coordinator'); }
     catch (error) { this.#failCoordination(event.id, `Coordinator adapter unavailable: ${String(error.message ?? error).slice(0, 3500)}`, { unsupported: true }); return true; }
     if (!assessor?.handleEvent) { this.#failCoordination(event.id, 'The selected coordinator adapter does not support work events', { unsupported: true }); return true; }
+    const scopedWorkEvent=isWorkResultEvent(event);
     const token = randomUUID(), runId = `coordination-${randomUUID()}`;
     try {
       const claimed = this.#store.atomic(() => {
@@ -1801,46 +1860,54 @@ export class ProjectRuntime {
         if (owner && (!ownerIsDead(owner) || !guardiansExited(owner))) throw new Later('Coordinator is owned by another process');
         const started = inbox.begin(event.id, workRetry);
         if (!started) {this.#queueCoordinationFailure(inbox.get(event.id));return false;}
-        event = started;
+        event = scopedWorkEvent?{...started,contextContract:workEventContextContract}:started;
+        if(scopedWorkEvent)this.#store.setMeta(`coordination:event:${event.id}`,event);
         this.#store.setMeta('coordinator:owner', { token, ...runtimeOwner(), eventId: event.id, generation: event.generation, runId });
         return true;
       });
       if (!claimed) return true;
     } catch (error) { if (error instanceof Later) return false; throw error; }
     this.#assessmentAbort = new AbortController();
-    let materialSession;
+    let materialSession,workView,callbackError;
     const guard = fn => this.#store.atomic(() => {
       const owner = this.#store.getMeta('coordinator:owner');
-      if (owner?.token !== token || inbox.get(event.id)?.generation !== event.generation || this.#stopping || this.isPaused() || this.#assessmentAbort.signal.aborted || this.#policy().version !== policyVersion) throw new Error('Stale coordinator callback');
-      if(materialSession !== undefined && this.#materialSessionScope([event]) !== materialSession)throw new Error('Coordination context or policy changed; reassessment required');
+      if(owner?.token!==token||inbox.get(event.id)?.generation!==event.generation)throw Object.assign(coordinationAuthorityChanged('owner',event.id,{code:'COORDINATION_OWNER_CHANGED'}),{obsoleteCallback:true});
+      if(this.#stopping||this.isPaused()||this.#assessmentAbort.signal.aborted)throw coordinationAuthorityChanged('execution',event.id,{code:'COORDINATION_STOPPED'});
+      if(this.#policy().version!==policyVersion)throw coordinationAuthorityChanged('policy',event.id,{previousVersion:policyVersion,currentVersion:this.#policy().version});
+      if(workView)workView.verify();
+      else if(materialSession!==undefined && this.#materialSessionScope([event])!==materialSession)throw coordinationContextChanged('material-session',event.id,materialSession,this.#materialSessionScope([event]));
       return fn(owner);
     });
+    const callback=fn=>{try{return guard(fn);}catch(error){if(scopedWorkEvent||['stale','authority','exhausted'].includes(coordinationFailure(error)))callbackError??=error;throw error;}};
     try {
+      if(scopedWorkEvent&&assessor.workEventContextVersion!==1){this.#failCoordination(event.id,'The selected coordinator does not support work-event context version 1',{unsupported:true,expectedGeneration:event.generation});return true;}
       if(await this.#routeOperator(event,assessor,{guard,runId}))return true;
       const eventProof = this.#store.getMeta(`material-event:${event.id}`), eventRoute = this.#materialEventRoute(event);
       if (eventProof && !this.#materialProofRouteAllowed(eventProof, eventRoute)) throw materialError('MATERIAL_ROUTE_CHANGED', 'This event belongs to a previous coordination identity');
       if (event.ticketId && !this.#materialContextAllowed(this.#store.getMeta(`ticket:${event.ticketId}`), event)) throw materialError('MATERIAL_DESTINATION_DENIED', 'This event contains material that cannot be disclosed to its coordination destination');
       if (event.ticketId && this.#materialDisclosureIds(this.#store.getMeta(`ticket:${event.ticketId}`)).length &&
           !this.#materialProofRouteAllowed(eventProof, eventRoute)) throw materialError('MATERIAL_ROUTE_CHANGED', 'Material event destination identity has not been verified');
-      materialSession=this.#materialSessionScope([event]);
+      workView=scopedWorkEvent?this.#workEventContext(event):undefined;
+      materialSession=scopedWorkEvent?`:work-event:${workEventDigest({eventId:event.id,generation:event.generation,contract:workEventContextContract})}`:this.#materialSessionScope([event]);
       const inputProvenance=this.#materialEventProvenance(event);
       this.#assertMaterialDisclosure([...inputProvenance.ticketIds,...inputProvenance.metadataTicketIds],materialDestination(this.#materialEventChannel(event)));
-      const inputProjection=this.#materialEventProjection(event);
+      const inputProjection=workView?.projection??this.#materialEventProjection(event);
       // Only host-derived report/result events are rewritten. User input never
       // acquires a metadata exemption merely because it mentions an old report.
-      if(inputProjection.stale && !['report','result'].includes(event.kind))
+      if(inputProjection.stale && !scopedWorkEvent && !['report','result'].includes(event.kind))
         throw materialError('MATERIAL_CHANGED','Earlier event context is no longer current; a new investigation is required');
       const modelEvent=inputProjection.stale ? {id:event.id,kind:event.kind,ticketId:event.ticketId,status:event.status,
         requiresCoordination:event.requiresCoordination,materialState:'stale',text:'Earlier material content is no longer current. Report only the supplied host status and request a new investigation for current project facts.',
-        references:{reportState:event.references?.reportState}} : event;
-      const snapshot = this.#coordinationContext(event);
+        references:{reportState:event.references?.reportState}} : scopedWorkEvent?workEventModelFacts(event):event;
+      const snapshot = workView??this.#coordinationContext(event);
       const reader = createCoordinationReader(this.#store, {projectFacts:()=>this.#coordinationProjectFacts(event), allowTicket: meta => this.#materialContextAllowed(meta, event),
-        allowSharedRecords: !this.#materialSessionScope([event]), ticketCard: (meta, domain) => this.#coordinationTicketCard(meta, domain, event),
+        allowSharedRecords: () => !this.#materialSessionScope([event]), ticketCard: (meta, domain) => this.#coordinationTicketCard(meta, domain, event),
         ticketValue:(meta,domain,value)=>this.#materialTicketValue(meta,domain,value,event),requestCards: () => this.#coordinationRequests(event),
         maxReads: options.contextLimits?.maxReads ?? 3, maxBytes: options.contextLimits?.readBytes ?? 32000 });
       const materialsSettings = this.getMaterialSettings();
       const hostFactsScope=hostFactRows(this.#store,{scope:'project'}).length?`:hostfacts:${this.#projectFactsAllowed(event)?materialDigest(this.#materialEventRoute(event)):'restricted'}`:'';
-      const sessionKey = `coordinator:session:${event.routing?.version===1?`deferred:${runId}:`:''}${settings.version}${promptAssembly ? `:${promptAssembly.version}` : ''}${materialSession}${hostFactsScope}`;
+      const sessionKey = scopedWorkEvent?`coordinator:session:work-event-v1:${event.id}:${event.generation}:${workEventDigest({settings:settings.version,prompt:promptAssembly?.version??null,route:eventRoute})}`
+        :`coordinator:session:${event.routing?.version===1?`deferred:${runId}:`:''}${settings.version}${promptAssembly ? `:${promptAssembly.version}` : ''}${materialSession}${hostFactsScope}`;
       const rememberMaterials = () => {
         if (!materialSession) return this.#materialProvenance();
         const provenance=this.#materialProvenance(inputProjection,
@@ -1848,33 +1915,36 @@ export class ProjectRuntime {
           ...reader.tickets().map(card=>this.#materialCardProvenance(card)),...reader.requests().map(card=>this.#materialCardProvenance(card)),
           this.#store.getMeta(`material-session:${sessionKey}`));
         this.#assertMaterialDisclosure([...provenance.ticketIds,...provenance.metadataTicketIds],materialDestination(this.#materialEventChannel(event)));
+        if(workView)workView.verifyMaterials(provenance);
         this.#store.setMeta(`material-session:${sessionKey}`,this.#persistMaterialProvenance(provenance));return provenance;
       };
       guard(() => rememberMaterials());
-      const result = await assessor.handleEvent({ event:modelEvent, context: snapshot.context, projectRoot: this.projectRoot, runId,
+      const result = await assessor.handleEvent({ event:structuredClone(modelEvent), context: structuredClone(snapshot.context), ...(workView?{contextContract:structuredClone(workView.contract)}:{}), projectRoot: this.projectRoot, runId,
         deadlineAt: event.deadlineAt,
         timeoutMs: Math.max(1, Date.parse(event.deadlineAt) - Date.parse(this.#now())),
-        readContext: request => guard(() => { const record = reader.read(request); rememberMaterials(); return record; }),
+        readContext: request => callback(() => { reader.verify();const record = reader.read(request); rememberMaterials(); return record; }),
         signal: this.#assessmentAbort.signal, session: this.#store.getMeta(sessionKey),
-        checkpoint: session => guard(() => this.#store.setMeta(sessionKey, driverSession(session))),
-        registerProcess: pid => guard(owner => {
+        checkpoint: session => callback(() => this.#store.setMeta(sessionKey, driverSession(session))),
+        registerProcess: pid => callback(owner => {
           if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) throw new Error('Invalid coordinator process');
           (owner.guardians ??= []).push(...childOwners(pid)); this.#store.setMeta('coordinator:owner', owner);
         }) });
       guard(owner => {
+        if(callbackError)throw callbackError;
         if (!guardiansExited(owner)) throw new Error('Coordinator still owns live processes; inspect before retrying');
-        if (this.#materialSessionScope([event]) !== materialSession) throw new Error('Coordination context or policy changed; reassessment required');
+        if (!workView&&this.#materialSessionScope([event]) !== materialSession) throw coordinationContextChanged('material-session',event.id,materialSession,this.#materialSessionScope([event]));
         reader.verify();
         const context = { ...snapshot.context, tickets: [...new Map([...snapshot.context.tickets, ...reader.tickets()].map(ticket => [ticket.id, ticket])).values()], requests: reader.requests() };
         const provenance=rememberMaterials(),materialSources=provenance.ticketIds,metadataSources=provenance.metadataTicketIds;
-        if (materialSession) this.#store.setMeta(`material-event:${event.id}`, {...this.#persistMaterialProvenance(provenance),route:eventRoute});
+        if (materialSession&&!workView) this.#store.setMeta(`material-event:${event.id}`, {...this.#persistMaterialProvenance(provenance),route:eventRoute});
         const saveProof = (id, channel) => {
           if (materialSession || event.source?.channel === 'feishu') this.#store.setMeta(`material-message:${id}`, {revision:materialsSettings.revision,destination:materialDestination(channel),route:this.#materialRoute(channel),...this.#persistMaterialProvenance(provenance)});
         };
-        return inbox.complete(event.id, { expectedVersion: event.version, expectedGeneration: event.generation, policyVersion, contextVersion: snapshot.version,
+        const completed=inbox.complete(event.id, { expectedVersion: event.version, expectedGeneration: event.generation, policyVersion, contextVersion: snapshot.version,
+        ...(workView?{contextContract:workView.contract,dependencies:workView.dependencies()}:{}),
         context, result, readSet: reader.records() }, {
         currentPolicyVersion: () => this.#policy().version,
-        currentContextVersion: () => this.#coordinationContext(event).version,
+        ...(workView?{verifyContext:()=>{workView.verify();reader.verify();workView.verifyMaterials(provenance);return true;}}:{currentContextVersion: () => this.#coordinationContext(event).version}),
         validateAction: action => {
           if (event.kind === 'follow_up') {
             const trigger = this.#store.triggers.get(event.references?.triggerId);
@@ -1932,10 +2002,25 @@ export class ProjectRuntime {
           }
           throw new Error('Unsupported coordinator action');
         },
-      }); });
+      });
+        if(workView)this.#store.setMeta(`material-event:${event.id}`,{...this.#persistMaterialProvenance(provenance),route:eventRoute});
+        return completed;
+      });
     } catch (error) {
-      this.#failCoordination(event.id, String(error.message ?? error).slice(0, 4000), { settings: workRetry, expectedGeneration: event.generation, failureKind: coordinationFailure(error) });
-      if(error.contextChange)this.#store.atomic(()=>{const current=inbox.get(event.id);if(current?.generation===event.generation)this.#store.setMeta(`coordination:event:${event.id}`,{...current,lastConflict:{at:this.#now(),generation:event.generation,runId,phase:current.routing?.phase??'legacy',retryable:coordinationFailure(error)==='stale',...error.contextChange}});});
+      this.#store.atomic(()=>{
+        const owner=this.#store.getMeta('coordinator:owner');
+        if(error.obsoleteCallback||owner?.token!==token||inbox.get(event.id)?.generation!==event.generation)return;
+        let currentFailure;
+        try {guard(()=>{});}catch(current){currentFailure=current;}
+        if(currentFailure?.obsoleteCallback)return;
+        let deadlineFailure;
+        const budget=createExecutionBudget({deadlineAt:event.deadlineAt,now:()=>Date.parse(this.#now())});
+        try{budget.check('coordination-failure');}catch(current){deadlineFailure=current;}finally{budget.dispose();}
+        const evidence=[currentFailure,error,callbackError,deadlineFailure].filter(Boolean);
+        const failure=evidence.find(value=>coordinationFailure(value)==='authority')??evidence.find(value=>coordinationFailure(value)==='exhausted')??callbackError??currentFailure??error;
+        this.#failCoordination(event.id, String(failure.message ?? failure).slice(0, 4000), { settings: workRetry, expectedGeneration: event.generation, failureKind: coordinationFailure(failure),
+          diagnostic:{code:failure.code,runId,phase:scopedWorkEvent?'work-event':inbox.get(event.id)?.routing?.phase??'legacy',contextChange:failure.contextChange,retryable:failure.retryable} });
+      });
     } finally {
       this.#store.atomic(() => { const owner = this.#store.getMeta('coordinator:owner'); if (owner?.token === token && guardiansExited(owner)) this.#store.deleteMeta('coordinator:owner'); });
       this.#assessmentAbort = undefined;
@@ -3289,7 +3374,7 @@ export class ProjectRuntime {
     const requestId=createHash('sha256').update(JSON.stringify(facts)).digest('hex');
     return this.#store.atomic(()=>{
       let record=this.#store.getMeta(`review-request:${requestId}`);
-      if(!record){record={id:requestId,...facts,status:'pending',at:this.#now()};this.#store.setMeta(`review-request:${requestId}`,record);}
+      if(!record){record={id:requestId,domainId:domain.id,...facts,status:'pending',at:this.#now()};this.#store.setMeta(`review-request:${requestId}`,record);}
       if(record.status!=='completed')this.#effects.enqueue('review',requestId,{requestId});
       return structuredClone(record);
     });
@@ -3364,7 +3449,7 @@ export class ProjectRuntime {
       const failed=save({status,error:message,nextAt:null,exhausted:true});
       this.#coordinationInbox().enqueue({id:`review-attention:${request.id}:${request.retryCycle??0}`,kind:'report',ticketId:meta.id,
         text:`PR review action ${request.input.kind} did not complete after ${request.attempts} attempt(s): ${message}. Inspect its receipt before explicitly retrying.`,
-        requiresCoordination:true,references:{reviewRequestId:request.id,reviewActionId:request.actionId??null}});
+        requiresCoordination:true,references:{reviewRequestId:request.id,reviewActionId:request.actionId??null,reviewRetryCycle:request.retryCycle??0,reviewState:status,...(request.domainId?{domainId:request.domainId}:{})}});
       return failed;
     }
   }
@@ -4932,7 +5017,7 @@ export class ProjectRuntime {
   getSession(id) { const session = this.#meta(id).driverSession; return session ? driverSession(session) : null; }
   getDomainTicket(id) { return this.#db().tickets.get(this.#meta(id).domainId); }
   notifications() { this.#db(); return this.#outbox.list(); }
-  upgradeRuntime() { this.#prepareMachine({adoptLegacy:true,targetSchema:17}); this.#machine.coordinator.register({adoptLegacy:true}); return {schemaVersion:17, coordination:this.machineStatus()}; }
+  upgradeRuntime() { this.#prepareMachine({adoptLegacy:true,targetSchema:18}); this.#machine.coordinator.register({adoptLegacy:true}); return {schemaVersion:18, coordination:this.machineStatus()}; }
   isPaused() { return !!this.#db().getMeta('runtime:pause')?.paused; }
   pause(reason = 'Explicit operator pause') {
     nonempty(reason, 'reason');
@@ -6226,9 +6311,9 @@ export class ProjectRuntime {
         this.#coordinationInbox().enqueue({ id: `report:${execution.runId}`, kind: normalizedReport.attention ? 'question' : ['ready','dropped'].includes(normalizedReport.state) ? 'result' : 'report',
           ticketId: meta.id, text: normalizedReport.summary.slice(0,16000),
           requiresCoordination: operatorNotice || this.#coordinator.current().workflowMode === 'continuous' && normalizedReport.state === 'blocked' && !normalizedReport.attention && failure?.origin === 'business',
-          references: { runId: execution.runId, assignmentId: execution.assignmentId, reportState: normalizedReport.state, ...(hostFailureReceipt ? { hostFailureReceipt } : {}) } });
+          references: { domainId:domain.id, runId: execution.runId, assignmentId: execution.assignmentId, reportState: normalizedReport.state, ...(hostFailureReceipt ? { hostFailureReceipt } : {}) } });
         this.#scheduleRecovery(meta,failure,execution);
-        (meta.reportsV2 ??= []).push({ ...normalizedReport, runId: execution.runId, at: this.#now() });
+        (meta.reportsV2 ??= []).push({ ...normalizedReport, domainId:domain.id, assignmentId:execution.assignmentId, runId: execution.runId, at: this.#now() });
         new BotReviewBudget(this.#store).report(meta.id, {runId:execution.runId,summary:normalizedReport.summary,state:normalizedReport.state,
           eventIds: this.#store.tickets.get(meta.domainId).inputs.filter(input => input.kind === 'trigger' && input.readAt &&
             (execution.inputs.includes(input.id) || this.#store.getMeta(`live-input:${execution.runId}:${input.id}`)?.status === 'read')).map(input => input.triggerId)});
