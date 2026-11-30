@@ -1,3 +1,4 @@
+import {runExplicitRoute} from '../src/runtime/explicit-routing.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -130,4 +131,17 @@ test('a human-stopped operator attachment is an authority refusal before read-se
  let f,target;f=fixture(t,input=>{input.readContext({resource:'tickets',recordId:target});f.runtime.cancel(target);return route(input,'attach',{ticketId:target});});f.configure();target=f.runtime.submit({text:'Existing work'}).id;
  f.runtime.coordinate({id:'revoked-target',text:`Add this requested input to ${target}`});await f.runtime.runNext();
  const event=f.runtime.coordinationStatus().events.find(item=>item.id==='revoked-target');assert.equal(event.status,'failed');assert.equal(event.failureKind,'authority');assert.equal(event.lastConflict.resource,'target');assert.equal(event.lastConflict.retryable,false);assert.equal(f.runtime.list().length,1);
+});
+
+test('repaired defer transitions once while exhausted repair preserves failure diagnostics',async t=>{
+ for(const repair of [true,false])await t.test(String(repair),async t=>{
+  let calls=0;
+  const f=fixture(t,input=>runExplicitRoute(input,{call:async()=>{calls++;return route(input,'defer',repair&&calls>1?{}:{triggerId:input.intent.triggerIds[0]});}}));
+  f.configure();f.runtime.coordinate({id:'repair',text:'A request requiring full coordination'});await f.runtime.runNext();
+  const event=f.runtime.coordinationStatus().events.find(e=>e.id==='repair');
+  assert.equal(f.runtime.list().length,0);assert.equal(event.attempts,1);
+  if(repair){assert.equal(calls,2);assert.deepEqual(f.calls.map(c=>c.kind),['route','event']);assert.equal(event.routing.phase,'legacy');}
+  else{assert.equal(calls,3);assert.deepEqual(f.calls.map(c=>c.kind),['route']);assert.equal(event.status,'failed');assert.deepEqual(event.history.find(item=>item.kind==='failure').routingAttempts,{turnCalls:3,formatCorrections:2});}
+  const reopened=f.open();await reopened.runNext();assert.equal(calls,repair?2:3);assert.equal(reopened.coordinationStatus().events.find(e=>e.id==='repair').routing.phase,repair?'legacy':'route');
+ });
 });

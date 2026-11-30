@@ -1,5 +1,5 @@
 import { createExecutionBudget, EXECUTION_SCOPE } from './runtime/execution-budget.mjs';
-import { routingDigest, routingConflict, routingDenied, validateExplicitRoute } from './runtime/explicit-routing.mjs';
+import { routingDigest, routingConflict, routingDenied, validateExplicitRoute, explicitRoutingDiagnostic } from './runtime/explicit-routing.mjs';
 import { runtimeOwner, childOwners, registerChildOwner, inspectRuntimeOwner, sameRuntimeOwner, isCurrentRuntimeOwner, nativeGuardianOwners } from './runtime-owner.mjs';
 import {createAssessmentRecordView, ASSESSMENT_CONTEXT_UNAVAILABLE} from './runtime/assessment-records.mjs';
 import { assertMaterialDestination } from './materials.mjs';
@@ -2036,7 +2036,7 @@ export class ProjectRuntime {
         const evidence=[currentFailure,error,callbackError,deadlineFailure].filter(Boolean);
         const failure=evidence.find(value=>coordinationFailure(value)==='authority')??evidence.find(value=>coordinationFailure(value)==='exhausted')??callbackError??currentFailure??error;
         this.#failCoordination(event.id, String(failure.message ?? failure).slice(0, 4000), { settings: workRetry, expectedGeneration: event.generation, failureKind: coordinationFailure(failure),
-          diagnostic:{code:failure.code,runId,phase:scopedWorkEvent?'work-event':inbox.get(event.id)?.routing?.phase??'legacy',contextChange:failure.contextChange,retryable:failure.retryable} });
+          diagnostic:{code:failure.code,runId,phase:scopedWorkEvent?'work-event':inbox.get(event.id)?.routing?.phase??'legacy',contextChange:failure.contextChange,retryable:failure.retryable,routingAttempts:explicitRoutingDiagnostic(failure)} });
       });
     } finally {
       this.#store.atomic(() => { const owner = this.#store.getMeta('coordinator:owner'); if (owner?.token === token && guardiansExited(owner)) this.#store.deleteMeta('coordinator:owner'); });

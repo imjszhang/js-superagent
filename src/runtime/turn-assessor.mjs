@@ -22,7 +22,7 @@ export function createTurnAssessor({ config, runTurn, assessmentPrompt }) {
       return runExplicitRoute(input, { timeoutMs: Math.min(config.timeoutMs, input.timeoutMs ?? config.timeoutMs),
         maxReads: config.contextLimits?.maxReads ?? 3, maxBytes: config.contextLimits?.readBytes ?? 32000,
         call: async ({ facts, remainingMs, correction, turn, corrections }) => {
-          const prompt = (correction ? `Correct the output contract only: ${correction}.\n` : '') + explicitRoutingPrompt(input, facts, config.prompt);
+          const prompt = (correction ? `The previous routing output was rejected before any action was applied. Correct only the output fields: ${correction}. Preserve the routing decision and authorized intent; do not choose accept or another action to bypass validation. Return a complete object with all fields, using null where required.\n` : '') + explicitRoutingPrompt(input, facts, config.prompt);
           try { return await runTurn({ kind: 'route', prompt, schema: explicitRoutingSchema, session,
             runId: `${input.runId}-route-${turn}-${corrections}`, timeoutMs: remainingMs, input,
             checkpoint: value => { session=value; input.checkpoint?.(value); }, registerProcess: input.registerProcess }); }

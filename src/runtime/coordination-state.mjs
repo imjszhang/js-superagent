@@ -42,6 +42,9 @@ export const coordinationAuthorityChanged = (resource, id, options) => new Coord
 
 export function coordinationFailureDiagnostic(event, { at, reason, failureKind, retryable = false, diagnostic = {} }) {
   const conflict = coordinationConflictDetails(diagnostic?.contextChange);
+  const counts=diagnostic?.routingAttempts;
+  const routingAttempts=counts&&Number.isSafeInteger(counts.turnCalls)&&counts.turnCalls>=0&&Number.isSafeInteger(counts.formatCorrections)&&counts.formatCorrections>=0&&counts.formatCorrections<=2&&counts.formatCorrections<=counts.turnCalls
+    ? {turnCalls:counts.turnCalls,formatCorrections:counts.formatCorrections}:undefined;
   return {
     at, kind: 'failure', eventId: event.id, attempt: event.attempts, generation: event.generation ?? 0,
     failureKind, error: safeText(reason, 4000) || 'Coordination failed', retryable,
@@ -49,6 +52,7 @@ export function coordinationFailureDiagnostic(event, { at, reason, failureKind, 
     ...(diagnostic?.runId ? { runId: identifier(diagnostic.runId) } : {}),
     phase: identifier(diagnostic?.phase ?? event.routing?.phase ?? (event.contextContract ? 'work-event' : 'coordination')),
     ...(conflict ? { conflict } : {}),
+    ...(routingAttempts ? { routingAttempts } : {}),
   };
 }
 

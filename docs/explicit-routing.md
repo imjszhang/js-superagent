@@ -112,3 +112,39 @@ Validation includes `explicit-routing-contract.test.mjs`,
 `explicit-routing-runtime.test.mjs`, shared output schemas, and existing operator,
 candidate-link, material-context and coordination retry suites. Offline fixtures
 prove host contracts, not live provider latency or downstream business delivery.
+
+## Field-contract repair
+
+The shared router derives prompt guidance, schema descriptions and forbidden-field
+validation from one branch contract. `defer` requires `triggerId`, `ticketId`,
+`title` and `read` to be null; the host retains the original input identity.
+`read` likewise has null action fields. Field errors name the offending field
+and require preserving the routing decision, rather than accepting work to make
+validation pass. The host never silently removes an invalid action field.
+
+There are still at most two format corrections within the original execution
+budget. A valid defer enters full coordination; malformed output does not cause
+fallback. Read failures and authority checks remain host decisions. On failure,
+the failure-history entry’s `routingAttempts` distinguishes initiated routing runner `turnCalls`
+from `formatCorrections`; these are not provider RPC counts or outer event attempts.
+No application-specific entry recognition, queue or schedule is part of this fix.
+
+### Field-contract regression validation
+
+The synthetic regressions in `test/explicit-routing-contract.test.mjs` and
+`test/explicit-routing-runtime.test.mjs` cover every forbidden branch field,
+malformed defer repair with session continuity, exhausted repair without work
+creation, failure-history counters, host-read refusal and reopening completed or
+failed requests without replay. Both files pass 36 tests on Node 24 and the
+minimum supported Node 22.13. No production event is replayed by these checks.
+
+Local full-check result (2026-11-30): release metadata, upstream hashes, build,
+types and syntax checks passed; legacy tests passed 2045/2047. The two failures
+were `state-watch.test.mjs` SDK watcher timeouts (`State change was not observed`).
+An isolated rerun and an unchanged `9d1957f` baseline both reproduced watcher
+timeouts (including the directory-watch case on isolated runs). This does not
+establish their underlying cause; the full check remains non-green. Core and
+SQLite suites each passed 154 tests, and the clean package smoke check passed
+when run separately after the legacy suite stopped the full-check chain.
+This source change has not been published, deployed or validated against a live
+channel request.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Unify explicit-routing field guidance and validation across adapters. Correct malformed deferrals with precise field errors while preserving their routing decision and original host identity. Keep authority checks, two-correction limit and shared deadline unchanged.
+- Record host-owned routing call/format-correction counts separately from outer coordination attempts. Add synthetic field-contract, deferral-repair and read-failure regressions.
+
 ## 0.18.0-alpha.1 — 2026-11-30
 
 Published to npm `alpha` through the verified GitHub trusted workflow. See the [publication record](docs/releasing.md#0180-alpha1-publication) for exact source, archive and provenance. Deployment and real channel delivery remain separate checks.
