@@ -8,7 +8,7 @@ The host records dependencies for everything exposed, including initial facts, e
 
 ## Terminal results and execution cleanup
 
-The `0.18.0-alpha.1` candidate separates the scoped result's business status from the producer's execution-lane cleanup. A final report and result event can already be committed while that same Worker still owns its lane. The result's default ticket card ignores only leases whose public ticket, domain, assignment and run match its verified `ready`, `dropped`, `blocked` or `failed` Worker anchor, have `resultCommitted: true`, and do not hold background work. It scans every lane; any other lease for the target still makes the scoped status `running`.
+The published `0.18.0-alpha.1` release separates the scoped result's business status from the producer's execution-lane cleanup. A final report and result event can already be committed while that same Worker still owns its lane. The result's default ticket card ignores only leases whose public ticket, domain, assignment and run match its verified `ready`, `dropped`, `blocked` or `failed` Worker anchor, have `resultCommitted: true`, and do not hold background work. It scans every lane; any other lease for the target still makes the scoped status `running`.
 
 With no relevant active lease, status follows the existing current business-state rules. A result does not force `completed`: cancellation, interruption, pending inputs, attention and failed reports keep their normal priority. Replacement domains and runs remain distinct from the original producer. The same status rule applies after material-body redaction and does not restore omitted content or weaken disclosure checks.
 

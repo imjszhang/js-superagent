@@ -2,7 +2,7 @@
 
 ## Current status
 
-Version `0.18.0-alpha.0` was published on 2026-11-30 (Asia/Shanghai) through GitHub trusted publishing. The workflow archive, registry signature, signed provenance, clean registry consumer and GitHub release assets have been verified; see the [publication record](#0180-alpha0-publication). It uses schema 18 and version-1 work-event assessors. Event-scoped coordination and current-versus-historical diagnostics do not change a host business queue or cadence. Publication does not upgrade a deployment, replay historical work or establish real model/channel delivery.
+Version `0.18.0-alpha.1` was published on 2026-11-30 (Asia/Shanghai) through GitHub trusted publishing. The workflow archive, registry signature, signed provenance, clean registry consumers and GitHub Release assets have been verified; see the [publication record](#0180-alpha1-publication). It corrects the result-notification conflict caused only by the original committed Worker's cleanup lease being released. Schema 18, ordinary execution-owner observations, actual context-read dependencies and host business scheduling remain unchanged. Publication does not upgrade a deployment, retry historical work or establish real model/channel delivery.
 
 ## Earlier development status
 
@@ -298,3 +298,26 @@ Validation scopes remain separate:
 - Earlier storage-fixture failures and local native-directory-event limitations remain in [work-event validation](work-event-validation.md). No directory-event assertion or timeout was relaxed; successful CI is a separate observation, not a rewrite of local failures.
 
 This release scopes work-result coordination to verified event facts and actual dependencies, separates historical failures from current status and preserves bounded pause/stop recovery. Execution uses schema 18 and requires `workEventContextVersion: 1` for coordinated work results. Stop affected services before the documented upgrade; an older writer must not open upgraded state. Installation and publication do not enable business tasks, change host queues or cadence, retry historical failures or establish real model/channel delivery.
+
+## 0.18.0-alpha.1 publication
+
+Published on 2026-11-30 (Asia/Shanghai) through [attempt 1 of the trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46357719381/attempts/1) from clean source [`86f4e0492419c0036a0f2ed54512e2d73ffee0ba`](https://github.com/imjszhang/js-superagent/commit/86f4e0492419c0036a0f2ed54512e2d73ffee0ba), merged by [PR #39](https://github.com/imjszhang/js-superagent/pull/39). The single OIDC run and [main CI](https://github.com/imjszhang/js-superagent/actions/runs/46357640721) both completed successfully at that exact source.
+
+The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.18.0-alpha.1) retain the original [workflow archive](https://github.com/imjszhang/js-superagent/releases/download/v0.18.0-alpha.1/js-superagent-0.18.0-alpha.1.tgz) and [preparation manifest](https://github.com/imjszhang/js-superagent/releases/download/v0.18.0-alpha.1/manifest.json). Downloaded assets match the verified workflow artifact. Tag object `fedeaaa1056b3d566cccd692ce0f53d935a07396` resolves to the publishing source above; this documentation update does not move the tag or replace the package or assets.
+
+| Artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.18.0-alpha.1` |
+| Archive SHA-256 | `352ee9e1a998721d3b58303f2490a32de52151f62ee648e754c9108073d6c71e` |
+| Registry integrity | `sha512-0xhnypBli/tEYb+Y28KFPd8BNng3HAzgCQTDCzDcoh93gzeRnvPBK5XOVcAMIoaquIggqsACMyZFU27v6RlVkQ==` |
+| Manifest SHA-256 | `00941c8a9885efa08059ee1d4a7d8e8799e1011ea8ff7af75bdae767cc918483` |
+
+The final local candidate from `bd7895546705ea83881939650b5ba7c7dc70da1d`, workflow artifact and registry archive are byte-identical. The release manifest identifies the publishing source with `sourceDirty: false`; its `published: false` describes the preparation stage. At verification, `alpha` pointed to `0.18.0-alpha.1` and historical `latest` remained `0.14.0-alpha.0`.
+
+A clean registry consumer on Node **24.22.1** and npm **11.19.1** installed the exact version with lifecycle scripts disabled, checked lockfile integrity, loaded the SDK/CLI, observed public capability version 1 and rejected missing state without creating runtime state. Registry signature and signed SLSA provenance checks passed with empty invalid/missing lists. Verified provenance binds the archive digest, repository, source, main branch, publishing workflow and attempt 1; its payload SHA-256 is `a677089ba45eccc5f64fc47af55305e099b0abe054314d4c6723a78286340374`.
+
+Main CI passed **2,039/2,039 Node tests**, **154/154 core**, **154/154 SQLite** and **225/225 minimum-supported Node 22.13 contracts**. The publishing workflow independently passed the same full Node/core/SQLite preparation, declarations, upstream-core verification and clean-package checks. Exact-package matrix and original failed-regression observations are recorded in [work-event validation](work-event-validation.md#alpha1-final-ci-and-package-verification); no native-directory-event assertion or timeout was weakened.
+
+The unchanged `js-longrun@0.2.0-alpha.8` archive was independently reverified with this registry SDK: one exact SDK peer, both packages' signatures/attestations, source/workflow identities, CLI/public read-only smoke and original longrun Release assets passed. Its `v0.2.0-alpha.8` tag and source `1f8a7feabb88d29edf323fa6682fab0ba3452703` were retained; longrun was not republished for this pairing.
+
+This patch changes only the default work-event status projection for a proven terminal producer's committed cleanup lease. New runs, current business outcomes, reports, actual expanded reads and authority still invalidate stale decisions. Ordinary process status keeps the retained owner until cleanup finishes. Schema remains 18; an existing alpha.0/schema18 project needs no new schema migration, but affected services must still be safely stopped, backed up and rebound for a package upgrade. Publication does not change host queues/cadence, retry historical failures or prove real delivery.
