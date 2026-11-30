@@ -4,7 +4,9 @@
 
 支持通过注册表接入 Codex、DSH 和 Cursor 等执行端。状态保存在项目独立的 SQLite 数据库中；初始化不会自动启动执行或后台服务。
 
-当前版本 **0.18.0-alpha.1** 已于 2026-11-30（北京时间）通过 GitHub 受信流程发布至 npm `alpha`，归档、注册表签名、来源证明、独立安装和 Release 附件均已核验，见[发布记录](docs/releasing.md#0180-alpha1-publication)。它修复同一 Worker 已提交结果后释放收尾租约引发的通知 `stale`：仅工作结果上下文采用业务状态，公开工单和观察接口仍显示真实执行占用，新 run、报告和权限变化继续校验。保持 schema 18 和消费者业务周期，见[状态边界](docs/work-event-context.md#terminal-results-and-execution-cleanup)及[验证记录](docs/work-event-validation.md#terminal-run-cleanup-regression)。已有 schema 18 无需再迁移；发布不自动升级部署或重试历史失败，也不代表真实渠道送达已验收。
+待发布版本 **0.18.0-alpha.2** 修复明确请求路由的字段提示与纠错合同，保留主机授权、统一执行预算和宿主业务周期；调用计数仅记录实际开始的尝试，最终错误原因变化时仍保留本次可信计数。验证与发布状态见[路由记录](docs/explicit-routing.md#field-contract-regression-validation)。
+
+此前版本 **0.18.0-alpha.1** 已于 2026-11-30（北京时间）通过 GitHub 受信流程发布至 npm `alpha`，归档、注册表签名、来源证明、独立安装和 Release 附件均已核验，见[发布记录](docs/releasing.md#0180-alpha1-publication)。它修复同一 Worker 已提交结果后释放收尾租约引发的通知 `stale`：仅工作结果上下文采用业务状态，公开工单和观察接口仍显示真实执行占用，新 run、报告和权限变化继续校验。保持 schema 18 和消费者业务周期，见[状态边界](docs/work-event-context.md#terminal-results-and-execution-cleanup)及[验证记录](docs/work-event-validation.md#terminal-run-cleanup-regression)。已有 schema 18 无需再迁移；发布不自动升级部署或重试历史失败，也不代表真实渠道送达已验收。
 
 此前版本 **0.18.0-alpha.0** 已于 2026-11-30（北京时间）通过 GitHub 受信流程发布至 npm `alpha` 渠道，原始归档、注册表签名、来源证明和独立安装均已核验，见[正式发布记录](docs/releasing.md#0180-alpha0-publication)与[验证范围](docs/work-event-validation.md)。工作结果协调使用事件相关上下文，并隔离每次尝试的模型会话；保留实际读取、材料、授权和 Outbox 校验，成功后的旧错误单列为历史诊断。执行采用 schema 18，历史失败不自动恢复，宿主业务周期不变，详见[工作结果上下文](docs/work-event-context.md)。发布不会自动升级已有部署，也不代表真实模型或渠道送达已通过验收。
 

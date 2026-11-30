@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0-alpha.2 — 2026-11-30
 
 - Unify explicit-routing field guidance and validation across adapters. Correct malformed deferrals with precise field errors while preserving their routing decision and original host identity. Keep authority checks, two-correction limit and shared deadline unchanged.
 - Record host-owned routing call/format-correction counts separately from outer coordination attempts. Count only initiated calls after budget checks and retain counts when a newer failure cause takes priority.
