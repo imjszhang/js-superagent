@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0-alpha.0 — 2026-11-30
+
+- Replace broad project snapshots for coordinated result/report/ended events with event-scoped input, verified host dependencies and isolated per-attempt sessions. Preserve bounded cross-ticket reads and authorized multi-action coordination.
+- Require workEventContextVersion 1 from work-event assessors. Keep event, material, target, authority, deadline and Outbox checks; unrelated progress does not invalidate an independent result.
+- Persist attempt diagnostics atomically, distinguish authority from retryable context changes, and separate current status from historical errors in SDK/CLI/HTTP/UI.
+- Advance runtime state to schema 18 without replaying completed/failed work, resetting pending deadlines or replacing receipt identities. Consumer business schedules and queues remain unchanged.
+
 ## 0.17.0-alpha.0 — 2026-11-30
 
 - Replace the manager-age job deadline with a run-scoped tool permit bound to the shared execution budget after machine admission. Completion, cancellation and stale run callbacks cannot start new work.

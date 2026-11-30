@@ -36,7 +36,7 @@ function fixture(t,{external=false,feishu=false,question=false,routeExplicit}={}
       await read(input.agentTools.contextResources().find(ref=>ref.resource==='materials'&&ref.value.kind==='file'));
     }
     return {version:2,state:'waiting',summary:secret,artifacts:[],attention:question?{question:secret}:null};
-  }},assessor:{...(routeExplicit?{explicitRoutingVersion:1,routeExplicit}:{}),async assess(input){assessments.push(input);input.checkpoint({driver:'fixture-assessor',id:input.session?.id??`candidate-${assessments.length}`});return assessmentCallback(input);},async handleEvent(input){
+  }},assessor:{workEventContextVersion:1,...(routeExplicit?{explicitRoutingVersion:1,routeExplicit}:{}),async assess(input){assessments.push(input);input.checkpoint({driver:'fixture-assessor',id:input.session?.id??`candidate-${assessments.length}`});return assessmentCallback(input);},async handleEvent(input){
     events.push(input);input.checkpoint({driver:'fixture-assessor',id:input.session?.id??`coordinator-${events.length}`});return callback(input);
   }}};
   let runtime=createProjectAgent(options).init();

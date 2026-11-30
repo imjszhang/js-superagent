@@ -11,7 +11,7 @@ const fact={scope:'project',producer:'scheduler',key:'task:alpha',sourceVersion:
 const ref={producer:'scheduler',taskId:'task-alpha',runId:'run-one',kind:'research'};
 function fixture(t,callback=()=>({summary:'Recorded state',actions:[]}),reportState='waiting') {
  const root=mkdtempSync(join(tmpdir(),'host-facts-')),calls=[];
- const runtime=createProjectAgent({projectRoot:root,driver:{async run(){return {version:2,state:reportState,summary:'Earlier waiting report',artifacts:[],attention:null};}},assessor:{async assess(){return {kind:'ignore',reason:'No request',rules:[]};},async handleEvent(input){calls.push(input);input.checkpoint({driver:'fixture-assessor',id:'host-test'});return callback(input);}}}).init();
+ const runtime=createProjectAgent({projectRoot:root,driver:{async run(){return {version:2,state:reportState,summary:'Earlier waiting report',artifacts:[],attention:null};}},assessor:{workEventContextVersion:1,async assess(){return {kind:'ignore',reason:'No request',rules:[]};},async handleEvent(input){calls.push(input);input.checkpoint({driver:'fixture-assessor',id:'host-test'});return callback(input);}}}).init();
  runtime.configureCoordinator({assessor:{driver:'fixture-assessor'},workflowMode:'continuous'},{expectedRevision:0});
  const store=new Store(join(projectStateDirectory(root),'state.sqlite'));
  t.after(async()=>{store.close();await runtime.stop();runtime.close();rmSync(root,{recursive:true,force:true});rmSync(projectStateDirectory(root),{recursive:true,force:true});});

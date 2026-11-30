@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
 import { createProjectAgent } from './helpers/runtime-fixture.mjs';
+import { Store } from '../src/store.mjs';
+import { projectStateDirectory } from '../src/state-paths.mjs';
 import { createGitHubReviewTransport, REVIEW_QUERIES } from '../src/channels/github-review.mjs';
 
 const repository='fixture/project';
@@ -52,7 +55,15 @@ test('W30 worker review intent waits for verified real local Git delivery, then 
   assert.ok(runtime.reviewActionStatus(ticket.id).some(row=>row.status==='retrying'),JSON.stringify(runtime.reviewActionStatus(ticket.id)));
   await runtime.stop();runtime.close();runtime=createProjectAgent(runtimeOptions).init();await delay(1200);await runtime.runNext();
   for(const row of runtime.reviewActionStatus(ticket.id))assert.equal(row.status,'completed',JSON.stringify(row));
-  const ready=runtime.requestPRReview(ticket.id,{kind:'ready'});assert.equal((await runtime.runPRReview(ready.id)).status,'completed');
+  const ready=runtime.requestPRReview(ticket.id,{kind:'ready'});
+  const legacyFacts=Object.fromEntries(['ticketId','runId','provisionId','generation','input','tree'].map(key=>[key,ready[key]]));
+  assert.equal(ready.id,createHash('sha256').update(JSON.stringify(legacyFacts)).digest('hex'),'new domain metadata must not change an existing review identity');
+  const oldStore=new Store(join(projectStateDirectory(root),'state.sqlite'));
+  try{const legacy={...oldStore.getMeta(`review-request:${ready.id}`)};delete legacy.domainId;oldStore.setMeta(`review-request:${ready.id}`,legacy);
+    assert.equal(runtime.requestPRReview(ticket.id,{kind:'ready'}).id,ready.id,'an old request without domain metadata is reused');
+    assert.equal(oldStore.listMeta('review-request:').filter(row=>row.value.input.kind==='ready').length,1);
+  }finally{oldStore.close();}
+  assert.equal((await runtime.runPRReview(ready.id)).status,'completed');
   assert.equal(reviewPosts,1);assert.equal(readyPosts,1);assert.equal(pull.draft,false);assert.equal(runs,1);
   runtime.reply(ticket.id,'Adjust the value once more');await runtime.runNext();
   assert.equal(runs,2,JSON.stringify(runtime.get(ticket.id)));assert.equal(runtime.get(ticket.id).status,'completed',JSON.stringify(runtime.get(ticket.id)));assert.match(pull.body,/Implementation revision 2/);assert.equal(reviewPosts,1);assert.equal(readyPosts,1);assert.equal(pull.number,7);

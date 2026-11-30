@@ -31,7 +31,7 @@ bounded assessment/work-event 的上下文读取、格式修复、退避和下�
 
 ## 配置替换与部署
 
-新配置和新执行采用 schema 17，旧写者拒绝该状态。配置替换通过停服后的 `getJobsSettings` / `configureJobs` 与准确 `expectedRevision` 完成；观察可使用 `openProjectObserver().readJobsSettings()`，不会初始化、执行或修改状态。删除旧字段，为后台收尾和预览分别选择明确上限；不能把“工具调用窗口”继续伪装成另一种总预算。既有预览上限不得因字段删除意外放宽。
+阶段作业配置最低采用 schema 17；当前执行和标准 upgrade 采用结果通知合同的 schema 18，旧写者拒绝新状态。配置替换通过停服后的 `getJobsSettings` / `configureJobs` 与准确 `expectedRevision` 完成；观察可使用 `openProjectObserver().readJobsSettings()`，不会初始化、执行或修改状态。删除旧字段，为后台收尾和预览分别选择明确上限；不能把“工具调用窗口”继续伪装成另一种总预算。既有预览上限不得因字段删除意外放宽。
 
 旧任务、命令回执及租约仍是历史证据，不重写其期限或伪造成功。恢复只核对既有结果与进程归属，不重启历史命令。升级产生新输入或外发事实后，不可仅降级包或恢复旧数据库。消费者的业务队列和批处理周期不在该配置中。
 
@@ -52,3 +52,7 @@ DSH 正常结束在 `shutdown` 前、Cursor 在有效终态后进入独立清理
 本变更不修改消费者的业务队列、批次或处理频率。业务核心可独立运行，接入层继续通过公开合同使用组件，业务周期与执行预算分别管理。
 
 DSH 启用工具桥的会话绑定已升为 bridgeVersion 2，每轮请求携带宿主分配的 runToken。旧桥会话不能自动换绑继续执行；需要通过现有显式会话更换流程处理，保留历史且不重放。DSH 活跃后台交接仅接受 v2 lease；历史 v1 记录仍用于只读核验，不能重新建立旧 owner。其他自定义 Harness 继续由各自适配器校验自己的 lease 合同。
+
+## 工作结果重评
+
+[工作结果上下文](work-event-context.md)使用事件与 generation 独立会话，但不会产生新的预算周期。扩读、格式纠错、相关事实变化后的自动重评沿原 deadline 和次数；权限撤回不是可重试 stale。schema 18 升级保留 pending 的期限与历史，completed/failed 不自动重跑。通知提交与 Outbox 交付分开，发送失败不重启原 Worker 或业务处理。

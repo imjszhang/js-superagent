@@ -42,6 +42,7 @@ function project(t, { worker = [], routeExplicit, assess = async () => ({ kind: 
       return typeof step === 'function' ? step(input) : step;
     } }),
     createAssessor: () => ({
+      workEventContextVersion: 1,
       ...(routeExplicit?{explicitRoutingVersion:1,routeExplicit}:{}),
       assess,
       async handleEvent(input) { events.push(input); input.checkpoint({ driver: 'operator-fixture', id: 'coordinator-session' }); return coordinator(input); },

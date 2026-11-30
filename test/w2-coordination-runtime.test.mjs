@@ -17,7 +17,7 @@ function project(t, callbacks = {}) {
     createDriver: () => ({ reportVersion: 2, async run() { return { version: 2, state: 'waiting', summary: 'Awaiting operator', attention: { question: 'Continue?' } }; } }),
     createAssessor: () => { if (callbacks.factoryError) throw new Error('Adapter is unavailable'); return {
       async assess(input) { calls.push({ kind: 'candidate', input }); sessions.push(input.session ?? null); input.checkpoint({ driver: 'event-fixture', id: input.session?.id ?? 'coordinator-one' }); return { kind: 'ignore', reason: 'No new work', rules: [] }; },
-      ...(callbacks.unsupported ? {} : { async handleEvent(input) { calls.push({ kind: 'event', input }); sessions.push(input.session ?? null); input.checkpoint({ driver: 'event-fixture', id: input.session?.id ?? 'coordinator-one' }); return callbacks.handleEvent ? callbacks.handleEvent(input) : response('No active work.'); } }),
+      ...(callbacks.unsupported ? {} : { workEventContextVersion: 1, async handleEvent(input) { calls.push({ kind: 'event', input }); sessions.push(input.session ?? null); input.checkpoint({ driver: 'event-fixture', id: input.session?.id ?? 'coordinator-one' }); return callbacks.handleEvent ? callbacks.handleEvent(input) : response('No active work.'); } }),
     }; } }] });
   const open = () => { const runtime = createProjectAgent({ projectRoot: root, harnessRegistry: registry }).init(); opened.push(runtime); return runtime; };
   t.after(async () => { for (const runtime of opened.reverse()) { await runtime.stop(); runtime.close(); } rmSync(root, { recursive: true, force: true }); });

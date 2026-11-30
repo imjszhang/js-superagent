@@ -39,7 +39,7 @@ const enhanced=createProjectAgent({projectRoot:'/example'});
 enhanced.configureExecutor({driver:'codex-app-server',enableAgentTools:true,enableManagedJobs:true,contextLimits:{initialBytes:32768,pageBytes:8192,maxReads:16,readBytes:131072}},{expectedRevision:0});
 createCodexAppServerDriver({enableAgentTools:true});
 const persistentSettings:ManagedJobsSettings={...settings,lifecycle:'assignment',childWorkspace:'parent-snapshot',profiles:{preview:{kind:'command',id:'preview',version:'1',command:'node',args:['server.mjs'],environment:'host',allowHostExecution:true,preview:{url:'http://127.0.0.1:3000',ttlMs:1800000}}}};
-const schema:15=enhanced.upgradeRuntime().schemaVersion;
+const schema:18=enhanced.upgradeRuntime().schemaVersion;
 const configSchema:3=enhanced.getConfigV2().schemaVersion;
 function materialActions() {
   const actor = {source:'local',id:'operator'};

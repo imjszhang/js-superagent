@@ -657,7 +657,7 @@ export declare class ProjectRuntime {
   /** Local receipt and queue state only; excludes body bytes, signatures and secret values. */
   githubWebhookStatus(): GitHubWebhookStatus;
   flushNotifications(): Promise<number>;
-  upgradeRuntime(): {schemaVersion:15;coordination:RuntimeMachineStatus};
+  upgradeRuntime(): {schemaVersion:18;coordination:RuntimeMachineStatus};
   isPaused(): boolean;
   pause(reason?: string): ReturnType<ProjectRuntime["status"]>;
   resume(): ReturnType<ProjectRuntime["status"]>;
@@ -806,6 +806,8 @@ export interface ExplicitRoutingInput extends CoordinationInput {
   registerProcess(pid:number):void;checkpoint(session:DriverSession):void;
 }
 export interface HarnessAssessor {
+  /** Scoped work-event context; required only for result/report/coordinated ended events. */
+  workEventContextVersion?:1;
   explicitRoutingVersion?:1;
   routeExplicit?(input:ExplicitRoutingInput):Promise<ExplicitRoutingResult>;
   assess(input:Record<string,unknown>):Promise<Record<string,unknown>>;
@@ -1054,8 +1056,22 @@ export interface CoordinatorSettings {
 export interface CoordinationRetrySettings {autoRetry:boolean;maxAttempts:number;initialDelayMs:number;timeoutMs:number}
 export interface CoordinationResult {summary:string;actions:Array<{kind:'note'|'requestStatus'|'reply'|'stop'|'request'|'manage'|'answer'|'notify'|'retryRequest'|'retryTicket';ticketId:string|null;text:string|null;triggerId?:string|null;expectedVersion?:string|null}>}
 export interface CoordinationReadRequest {resource:'tickets'|'threads'|'triggers'|'decisions'|'requests'|'project';recordId?:string|null;query?:string|null;cursor?:string|null;offset?:number|null}
+export interface WorkEventContextContract {kind:'work-event';version:1}
+export interface CoordinationDependency {resource:string;id:string|null;version:string}
 export interface CoordinationInput extends Record<string,unknown> {
+  /** Missing tickets are outside this view, not proof that no other work exists. */
+  contextContract?:WorkEventContextContract;
   deadlineAt?:string;timeoutMs?:number;readContext?(request:CoordinationReadRequest):unknown;
+}
+export type CoordinationFailureKind = 'authority'|'stale'|'transient'|'inspection'|'unsupported'|'exhausted';
+export interface CoordinationConflict {resource:string|null;id:string|null;changeKind:string|null;previousVersion:string|null;currentVersion:string|null}
+export interface CoordinationDiagnostic {
+  eventId?:string;attempt?:number;generation?:number;failureKind?:CoordinationFailureKind;error?:string;retryable?:boolean;
+  code?:string;runId?:string;phase?:string;nextAt?:string|null;conflict?:CoordinationConflict;
+  source?:'retained-event-state';recordedAt?:string;
+}
+export interface CoordinationHistoryEntry extends CoordinationDiagnostic {
+  at?:string;kind:'failure'|'manual-retry'|'diagnostic-archived';
 }
 export interface CoordinationEvent {
   id:string;kind:'follow_up'|'operator'|'report'|'progress'|'question'|'result'|'subscription'|'ended';text:string;ticketId?:string;
@@ -1065,14 +1081,18 @@ export interface CoordinationEvent {
   generation?:number;cycleAttempts?:number;deadlineAt?:string|null;nextAt?:string|null;attemptActive?:boolean;
   routing?:{version:1;phase:'route'|'legacy';deferredAt?:string;reason?:string;result?:ExplicitRoutingResult;triggerId?:string;decisionId?:string};
   lastConflict?:Record<string,unknown>;
-  failureKind?:'stale'|'transient'|'inspection'|'unsupported'|'exhausted';
-  history?:Array<{at:string;kind:'failure'|'manual-retry';failureKind?:string;attempt?:number;nextAt?:string|null;error?:string}>;
+  failureKind?:CoordinationFailureKind;
+  history?:CoordinationHistoryEntry[];
+  historicalDiagnostics?:CoordinationDiagnostic[];
+  contextContract?:WorkEventContextContract;
+  dependencies?:CoordinationDependency[];
   readSet?:Array<{request:CoordinationReadRequest;version:string}>;
 }
 export function driverCapabilities(driver?: AgentDriver): DriverCapabilities;
 export function createCodexAssessor(options?: {driver?:'codex-app-server';executable?:string;model?:string;prompt?:string;timeoutMs?:number;startupTimeoutMs?:number;killGraceMs?:number;contextLimits?:ContextLimits}): {
   assess(input: Record<string, unknown>): Promise<Record<string, unknown>>;
   explicitRoutingVersion:1;
+  workEventContextVersion:1;
   routeExplicit(input:ExplicitRoutingInput):Promise<ExplicitRoutingResult>;
   handleEvent(input:CoordinationInput):Promise<CoordinationResult>;
   inspectContinuation(input:ContinuationInspectionInput):Promise<ContinuationDecision>;

@@ -26,7 +26,7 @@ test('local init/status does not create shared registry; execution upgrades and 
   runtime.list();runtime.machineStatus();assert.equal(existsSync(f.directory),false);
   const ticket=runtime.submit({text:'work'});await runtime.runNext();
   assert.equal(runtime.get(ticket.id).status,'completed');
-  const store=new Store(join(stateDir(runtime.projectRoot), 'state.sqlite'));try{assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,17);assert.ok(store.getMeta('instance:identity').instanceId);}finally{store.close();}
+  const store=new Store(join(stateDir(runtime.projectRoot), 'state.sqlite'));try{assert.equal(store.db.prepare('PRAGMA user_version').get().user_version,18);assert.ok(store.getMeta('instance:identity').instanceId);}finally{store.close();}
   assert.equal(runtime.machineStatus().leases.length,0);
 });
 
@@ -110,7 +110,7 @@ test('legacy state requires explicit adoption before execution',async t=>{
   unlinkSync(join(stateDir(a.projectRoot), 'instance.json'));
   a.submit({text:'legacy local work'});
   await assert.rejects(a.runNext(),error=>error.code==='PROJECT_IDENTITY_ADOPTION_REQUIRED');
-  assert.equal(a.upgradeRuntime().schemaVersion,17);
+  assert.equal(a.upgradeRuntime().schemaVersion,18);
   assert.equal((await a.runNext()).status,'completed');
 });
 

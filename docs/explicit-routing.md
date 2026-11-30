@@ -78,7 +78,9 @@ an independent acceptance; an observed target or read dependency still does.
 A routing attempt never resumes an older native session. Reads and format repairs
 may continue only within the same attempt. Material configuration/identity is
 checked globally, while content/freshness checks follow only exposed provenance.
-The existing strict coordinator paths for reports and replies are unchanged.
+Replies to operator events retain their strict coordinator checks. Work-result
+notifications use the separate [scoped work-event contract](work-event-context.md),
+with event-specific sessions and dependencies.
 Conflict records contain identifiers and version digests, not material content.
 Source context refresh retains the existing two-refresh limit; operator retries
 retain the configured attempt limit and original effective deadline.
@@ -92,9 +94,10 @@ Ownership is retained until process cleanup finishes.
 
 ## Compatibility and adoption
 
-Enabling explicit mode advances the state schema from 15 to 16 and records minimum
-runtime `0.16.0-alpha.0`. Ordinary initialization/upgrade in legacy mode remains
-schema 15. The new reader accepts both; older schema-15 readers reject schema 16.
+The original explicit-routing adoption introduced schema 16 and minimum runtime
+`0.16.0-alpha.0`. Current execution and explicit upgrade adopt schema 18 for
+[scoped work-result coordination](work-event-context.md); ordinary read-only
+queries do not migrate existing state. Older writers reject the new schema.
 Switching the configuration back to legacy does not downgrade the database or
 rewrite retained events. Stop old writers before enabling the mode; do not restore
 an old database over new inputs, decisions or sent receipts.

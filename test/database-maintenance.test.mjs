@@ -73,11 +73,11 @@ test('ordered migrations commit one versioned history and leave prior package ba
   assert.equal(noChange.backup, null);
   const future = new DatabaseSync(f.path); future.exec('PRAGMA user_version=5'); future.close();
   const supported = new Store(f.path);
-  supported.db.exec('PRAGMA user_version = 18');
-  assert.throws(() => supported.setMeta('unexpected-future-write', true), /Unsupported state schema: 18/);
+  supported.db.exec('PRAGMA user_version = 19');
+  assert.throws(() => supported.setMeta('unexpected-future-write', true), /Unsupported state schema: 19/);
   assert.equal(supported.getMeta('unexpected-future-write'), undefined);
   supported.close();
-  assert.throws(() => new Store(f.path), /Unsupported state schema: 18/);
+  assert.throws(() => new Store(f.path), /Unsupported state schema: 19/);
 });
 
 test('later migration failure rolls all schema and data back while retaining snapshot', async t => {

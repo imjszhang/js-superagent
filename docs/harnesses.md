@@ -136,3 +136,11 @@ Driver 必须在输入发给原生进程前登记监督者与执行进程，取�
 ## 原生预览留存（0.8）
 
 DSH `0.2.2-alpha.2` / `0.2.2-rc.5` 可写 Worker 可从可信 Assignment 命令 profile 启动原生预览；进程与 loopback 端口经宿主核验、其余任务结算及当前内容验证通过后，可在 ready 后独立留存和续期。不会收编任意已有 shell job，也不会自动采用原生 pending 输入。旧 `0.2.1-rc.5` 不暴露此能力，Codex 保留受管预览；宿主审阅工具和 bot 预算由同一运行时执行。详见 [配置、租约与验证边界](workflow-review-acceptance.md#dsh-预览边界)。
+
+## 工作结果上下文版本 1
+
+从 `0.18.0-alpha.0` 起，需要协调的 result/report/ended 使用[事件作用域合同](work-event-context.md)。三种内置 assessor 通过同一个 turn assessor 声明 `workEventContextVersion: 1`。自定义 `handleEvent` 必须显式声明此能力才能处理这些事件；registry 校验声明形状，只有工作结果入口要求该能力。缺能力不阻止原有 candidate/operator 角色，也不自动回退旧结果逻辑或更换执行器。
+
+输入的 `contextContract` 为 `{kind: "work-event", version: 1}`。初始 context 只含该事件相关内容，额外资料通过既有 `readContext` 获取。不要把缺少其他工单解释为项目没有其他工作，也不要自行恢复跨事件历史。`session/checkpoint` 只属于本 event/generation；同尝试读和纠错可续接，新尝试使用新会话。动作 schema 保留，宿主仍负责授权、材料、执行身份、期限、事务和 Outbox 校验。
+
+升级自定义实现时同时测试正确声明、缺失声明、未知版本，以及跨事件/尝试会话隔离。声明能力本身不证明第三方实现遵守只读角色或会话约束。
