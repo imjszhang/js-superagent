@@ -166,5 +166,9 @@ timeouts (including the directory-watch case on isolated runs). This does not
 establish their underlying cause; the full check remains non-green. Core and
 SQLite suites each passed 154 tests, and the clean package smoke check passed
 when run separately after the legacy suite stopped the full-check chain.
-This source change has not been published, deployed or validated against a live
-channel request.
+The follow-up was subsequently published as `0.18.0-alpha.2` after full macOS CI
+passed all 2,057 Node tests (including the original watcher assertions), both
+154-test core/SQLite suites and 243 minimum-Node contract tests. Main CI and the
+trusted publishing checks also passed. See the [publication evidence](releasing.md#0180-alpha2-publication).
+This does not establish deployment or real channel acceptance, nor resolve a
+consumer host’s native directory-event delivery failure.
