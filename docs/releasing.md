@@ -2,7 +2,7 @@
 
 ## Current status
 
-Version `0.18.0-alpha.2` is being prepared for trusted publication. It repairs explicit-routing field guidance and format correction while preserving original intent, authority, deadlines and consumer schedules. Publication, registry verification and deployment are not yet established by this candidate record.
+Version `0.18.0-alpha.2` was published through GitHub trusted publishing on 2026-11-30. The registry archive, signatures, provenance and clean consumers are verified; see the [publication record](#0180-alpha2-publication). It repairs explicit-routing field guidance, format correction and call diagnostics while preserving original intent, authority, deadlines and consumer schedules. Publication does not automatically deploy or replay historical requests.
 
 ## Previous published version
 
@@ -325,3 +325,19 @@ Main CI passed **2,039/2,039 Node tests**, **154/154 core**, **154/154 SQLite** 
 The unchanged `js-longrun@0.2.0-alpha.8` archive was independently reverified with this registry SDK: one exact SDK peer, both packages' signatures/attestations, source/workflow identities, CLI/public read-only smoke and original longrun Release assets passed. Its `v0.2.0-alpha.8` tag and source `1f8a7feabb88d29edf323fa6682fab0ba3452703` were retained; longrun was not republished for this pairing.
 
 This patch changes only the default work-event status projection for a proven terminal producer's committed cleanup lease. New runs, current business outcomes, reports, actual expanded reads and authority still invalidate stale decisions. Ordinary process status keeps the retained owner until cleanup finishes. Schema remains 18; an existing alpha.0/schema18 project needs no new schema migration, but affected services must still be safely stopped, backed up and rebound for a package upgrade. Publication does not change host queues/cadence, retry historical failures or prove real delivery.
+
+## 0.18.0-alpha.2 publication
+
+Published through the [successful trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46378936537) from clean source `653a62b425a9bda4c6404e2d2dd11fe8a4692dfd`, after [PR #41](https://github.com/imjszhang/js-superagent/pull/41) passed and merged. The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.18.0-alpha.2) retain the exact workflow archive and manifest. No local npm publication or historical request retry was performed.
+
+PR CI passed 2,057 Node tests, 154 core tests, 154 SQLite tests and 243 minimum Node 22.13 contract tests. Main CI and the publishing workflow also passed their complete release checks. The original native watcher tests passed on GitHub macOS without weakened assertions. Local directory-event delivery failures were separately reproduced with plain Node on both supported Node versions; file events remain hints and consumer-owned periodic reconciliation remains required. This publication does not claim that an affected host's native event delivery has recovered.
+
+The workflow archive and registry archive are byte-identical. Independent clean consumers verified the SDK/CLI, registry signature and signed provenance naming this exact source, repository, main ref and publishing workflow. The unchanged longrun `0.2.0-alpha.8` was independently installed with this SDK and verified to resolve the same peer and provenance; it was not republished. Schema 18, the two-correction limit and consumer queues/schedules remain unchanged.
+
+| Artifact | Verified digest |
+| --- | --- |
+| Archive SHA-256 | `3552305897680d2b52b9c15348aaa4542381210c27533818e72aaff7891d78f1` |
+| Manifest SHA-256 | `2ee84fbb4659de1f296e677467339a473485026173dcfcbe9e251b9e0aacf46e` |
+| Registry integrity | `sha512-y5m41odQSoD8bohNuTWWyEOHjBCK7Ei+q0XXv0c9jIsnXG+wngg7tPOv5MXfWSllcISfGjujYwuUmRXr0m1yeA==` |
+
+At verification, `alpha` points to `0.18.0-alpha.2`; historical `latest` remains `0.14.0-alpha.0`. Deployment, new model requests and real channel delivery require separate evidence.
