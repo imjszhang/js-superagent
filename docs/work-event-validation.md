@@ -2,6 +2,16 @@
 
 Date: 2026-11-30. Scope: isolated source and package validation of `0.18.0-alpha.0`, followed by the final CI and publication checks recorded below. No production state or real model/channel was used by these checks; the host intake acceptance executes only a synthetic local command. Publication is established separately by the [verified release record](releasing.md#0180-alpha0-publication). Neither validation nor publication establishes deployment or live delivery.
 
+## Terminal-run cleanup regression
+
+Subsequent deployed observation exposed a missing boundary in `0.18.0-alpha.0`: the original Worker had already committed its terminal report, but the result coordinator captured public `running` status while the producer still held its cleanup lease. Releasing that exact lease changed the scoped card to `completed` and consumed a stale retry without any new work or report. This is distinct from unrelated-ticket churn and from local or external receipt delivery. The earlier CI and synthetic acceptance results did not cover that interleaving and are retained below without claiming otherwise.
+
+A new isolated regression started from the released implementation and a real synthetic Worker report, then reconstructed the persisted `resultCommitted`/retained-lane boundary. Removing that same-run lease during coordinator startup reproduced the defect: **4/5 checks passed, 1 failed** because the result remained pending instead of completing on its first attempt. New-run, replacement-domain, changed-report and withdrawn-policy controls passed. The fixture contains no real user content, account or production identifiers.
+
+The `0.18.0-alpha.1` candidate adjusts only the default work-event status projection. The final cleanup regression group passes **17/17** on Node 24: it additionally covers all lane orders, retained background work, incomplete identities, nonterminal/non-Worker anchors, current business-state priority, historical domains, public ownership observations, material-body redaction, explicit expanded-read dependencies, cancellation and interruption. The original failing assertion is retained and now passes.
+
+The wider Node **24.22.1** target run passes **289/289**: the minimum-Node CI file list plus operator-channel, material-coordination, ended-correction and coordination-runtime suites. Node **22.13.0** passes the complete expanded minimum-Node CI list, **225/225**. Both new cleanup files are included in that CI list. Build, public type checks, release/core consistency and clean-package smoke pass; core and SQLite suites each pass **154/154**. All these runs have zero failures, cancellations or skips. Counts overlap and are not a unique-test total. Complete candidate CI, exact-package consumer validation, publication, deployment and real channel acceptance remain separate gates; earlier local native-watch limitations below have not been relaxed.
+
 ## State and error contract checks
 
 On Node 24.22.1, the following command passed **38/38 tests**, with zero failures, cancellations or skips:

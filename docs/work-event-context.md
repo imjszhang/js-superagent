@@ -6,6 +6,14 @@ A work-result attempt receives the original event and a bounded view of its targ
 
 The host records dependencies for everything exposed, including initial facts, extra records, search membership, missing records, and pagination. An unrelated ticket progressing cannot invalidate an independent notice; an actually read record changing can. Models cannot declare `usedIds` to remove dependencies. Host facts use their existing semantic versions and ticket/domain/assignment identities; the SDK does not parse application-specific fields or ask an application to publish a new heartbeat protocol.
 
+## Terminal results and execution cleanup
+
+The `0.18.0-alpha.1` candidate separates the scoped result's business status from the producer's execution-lane cleanup. A final report and result event can already be committed while that same Worker still owns its lane. The result's default ticket card ignores only leases whose public ticket, domain, assignment and run match its verified `ready`, `dropped`, `blocked` or `failed` Worker anchor, have `resultCommitted: true`, and do not hold background work. It scans every lane; any other lease for the target still makes the scoped status `running`.
+
+With no relevant active lease, status follows the existing current business-state rules. A result does not force `completed`: cancellation, interruption, pending inputs, attention and failed reports keep their normal priority. Replacement domains and runs remain distinct from the original producer. The same status rule applies after material-body redaction and does not restore omitted content or weaken disclosure checks.
+
+Public ticket status, detailed reads and the read-only observer continue to show retained execution ownership until cleanup actually releases it. An explicit expanded `readContext` ticket read likewise keeps its existing live-record dependencies. The exception changes only the default work-event card; it neither releases a process/lease early nor delays ownership cleanup. Schema, execution deadlines, retry limits, receipts and application scheduling remain unchanged.
+
 ## Assessor contract
 
 Registered assessors that handle work results declare `workEventContextVersion: 1` and implement `handleEvent(input)`. The host passes `contextContract: {kind: 'work-event', version: 1}`. Codex App-server, DSH SDK and Cursor use the same shared turn assessor and host validation. A custom assessor without this capability remains usable for its existing candidate/operator roles, but a work-result event becomes explicitly unsupported. There is no broad-context fallback or automatic provider replacement.

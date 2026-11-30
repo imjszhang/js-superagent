@@ -23,7 +23,7 @@ import { pullAttachReady, holdPullLink, claimPullLink, completePullLink, pending
 import { createDatabaseBackupSync, inspectDatabase } from './database-maintenance.mjs';
 import { executorMigration } from './harness/migration.mjs';
 import { CoordinationInbox, normalizeWorkRetry, coordinationFailure, coordinationContextChanged, coordinationAuthorityChanged, completeCoordinationEvent, coordinationEventView } from './runtime/coordination.mjs';
-import { createWorkEventDependencies, workEventAnchor, workEventContextContract, workEventModelFacts, workEventDigest, isWorkResultEvent } from './runtime/work-event-context.mjs';
+import { createWorkEventDependencies, workEventAnchor, workEventContextContract, workEventModelFacts, workEventDigest, isWorkResultEvent, workEventTicketStatus } from './runtime/work-event-context.mjs';
 import { normalizeUIEvidence, uiTree, uiEvidenceRequired, captureUIEvidence, validateUIEvidence, readUIEvidencePNG } from './runtime/ui-evidence.mjs';
 import { managementRevision, normalizeManagementIntent, managementCommand } from './runtime/operator-management.mjs';
 import { assessmentFailure } from './runtime/assessment.mjs';
@@ -1598,7 +1598,7 @@ export class ProjectRuntime {
         const provenance=this.#materialProvenance(this.#materialCardProvenance(base),host.provenance);
         // No full domain fingerprint, recovery token, heartbeat or updatedAt.
         // The event's own result and the target's current state remain distinct.
-        return {id:meta.id,domainId:domain.id,status:base.status,scope:base.scope,
+        return {id:meta.id,domainId:domain.id,status:workEventTicketStatus(this.#store,meta,anchor),scope:base.scope,
           reportState:base.reportState,summary:historical?null:base.summary,attention:base.attention,question:base.question,ended:base.ended,
           operatorTicket:base.operatorTicket,materialProjectionVersion:base.materialProjectionVersion,
           materialState:base.materialState,materialNotice:base.materialNotice,

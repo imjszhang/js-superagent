@@ -1,6 +1,17 @@
 import { Effects } from '../effects.mjs';
 import { latestAssignment } from '../../dist/core/index.js';
 
+/** Durable work state, independent of a lane still owning process cleanup. */
+export function ticketBusinessStatus(store, meta, domain = store.tickets.get(meta.domainId)) {
+  if (!domain) throw new Error(`Missing domain ticket: ${meta.domainId}`);
+  const assignment = latestAssignment(domain), report = assignment?.report;
+  const cancelRequested = domain.ended?.by === 'human', effects = new Effects(store);
+  const queued = effects.pending('delivery', domain.id) || effects.pending('launch', assignment?.id);
+  return cancelRequested ? 'cancelled' : meta.interrupted ? 'interrupted' : domain.ended ? 'completed'
+    : report?.state === 'failed' || report?.state === 'blocked' ? 'failed' : queued ? 'queued'
+    : domain.attention || report?.state === 'waiting' ? 'waiting' : report?.state === 'ready' ? 'completed' : 'queued';
+}
+
 /** Shared status calculation. Reading state never recovers work or initializes settings. */
 export function ticketState(store, meta) {
   const domain = store.tickets.get(meta.domainId);
@@ -8,11 +19,8 @@ export function ticketState(store, meta) {
   const execution = store.listMeta('execution').find(row =>
     (row.key === 'execution' || /^execution:\d+$/.test(row.key)) && row.value.publicId === meta.id)?.value;
   const active = !!execution, assignment = latestAssignment(domain), report = assignment?.report;
-  const cancelRequested = domain.ended?.by === 'human', effects = new Effects(store);
-  const queued = effects.pending('delivery', domain.id) || effects.pending('launch', assignment?.id);
-  const status = active ? 'running' : cancelRequested ? 'cancelled' : meta.interrupted ? 'interrupted' : domain.ended ? 'completed'
-    : report?.state === 'failed' || report?.state === 'blocked' ? 'failed' : queued ? 'queued'
-    : domain.attention || report?.state === 'waiting' ? 'waiting' : report?.state === 'ready' ? 'completed' : 'queued';
+  const cancelRequested = domain.ended?.by === 'human';
+  const status = active ? 'running' : ticketBusinessStatus(store, meta, domain);
   return { domain, assignment, execution, active, report, cancelRequested, status };
 }
 
