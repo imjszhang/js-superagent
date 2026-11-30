@@ -1,6 +1,6 @@
 # Work-event context and coordination-state validation
 
-Date: 2026-11-30. Scope: isolated source and package validation of `0.18.0-alpha.0`, followed by the final CI and publication checks recorded below. No production state or real model/channel was used by these checks; the host intake acceptance executes only a synthetic local command. Publication is established separately by the [verified release record](releasing.md#0180-alpha0-publication). Neither validation nor publication establishes deployment or live delivery.
+Date: 2026-11-30. Scope: isolated source and package validation of `0.18.0-alpha.0` and the `0.18.0-alpha.1` cleanup correction, followed by their separately recorded CI and publication checks. No production state or real model/channel was used by these checks; the host intake acceptance executes only a synthetic local command. Publication is established separately by the verified [alpha.0](releasing.md#0180-alpha0-publication) and [alpha.1](releasing.md#0180-alpha1-publication) release records. Neither validation nor publication establishes deployment or live delivery.
 
 ## Terminal-run cleanup regression
 
@@ -8,9 +8,28 @@ Subsequent deployed observation exposed a missing boundary in `0.18.0-alpha.0`: 
 
 A new isolated regression started from the released implementation and a real synthetic Worker report, then reconstructed the persisted `resultCommitted`/retained-lane boundary. Removing that same-run lease during coordinator startup reproduced the defect: **4/5 checks passed, 1 failed** because the result remained pending instead of completing on its first attempt. New-run, replacement-domain, changed-report and withdrawn-policy controls passed. The fixture contains no real user content, account or production identifiers.
 
-The `0.18.0-alpha.1` candidate adjusts only the default work-event status projection. The final cleanup regression group passes **17/17** on Node 24: it additionally covers all lane orders, retained background work, incomplete identities, nonterminal/non-Worker anchors, current business-state priority, historical domains, public ownership observations, material-body redaction, explicit expanded-read dependencies, cancellation and interruption. The original failing assertion is retained and now passes.
+The `0.18.0-alpha.1` correction adjusts only the default work-event status projection. The final cleanup regression group passes **17/17** on Node 24: it additionally covers all lane orders, retained background work, incomplete identities, nonterminal/non-Worker anchors, current business-state priority, historical domains, public ownership observations, material-body redaction, explicit expanded-read dependencies, cancellation and interruption. The original failing assertion is retained and now passes.
 
-The wider Node **24.22.1** target run passes **289/289**: the minimum-Node CI file list plus operator-channel, material-coordination, ended-correction and coordination-runtime suites. Node **22.13.0** passes the complete expanded minimum-Node CI list, **225/225**. Both new cleanup files are included in that CI list. Build, public type checks, release/core consistency and clean-package smoke pass; core and SQLite suites each pass **154/154**. All these runs have zero failures, cancellations or skips. Counts overlap and are not a unique-test total. Complete candidate CI, exact-package consumer validation, publication, deployment and real channel acceptance remain separate gates; earlier local native-watch limitations below have not been relaxed.
+The wider Node **24.22.1** target run passes **289/289**: the minimum-Node CI file list plus operator-channel, material-coordination, ended-correction and coordination-runtime suites. Node **22.13.0** passes the complete expanded minimum-Node CI list, **225/225**. Both new cleanup files are included in that CI list. Build, public type checks, release/core consistency and clean-package smoke pass; core and SQLite suites each pass **154/154**. All these runs have zero failures, cancellations or skips. Counts overlap and are not a unique-test total. Final CI, exact-package consumer and publication results follow below. Deployment and real channel acceptance remain separate gates; earlier local native-watch limitations below have not been relaxed.
+
+## Alpha.1 final CI and package verification
+
+[Main CI](https://github.com/imjszhang/js-superagent/actions/runs/46357640721) at published source `86f4e0492419c0036a0f2ed54512e2d73ffee0ba` passed **2,039/2,039 Node tests**, **154/154 core**, **154/154 SQLite** and **225/225** contracts on minimum Node **22.13.0**, with zero failures or skips. [The single publishing run](https://github.com/imjszhang/js-superagent/actions/runs/46357719381/attempts/1) independently passed the full **2,039 + 154 + 154** preparation plus declarations, upstream-core and clean-package checks. These CI results include the existing real directory-event tests; they do not erase the separately recorded local host limitation.
+
+The final candidate archive from clean source `bd7895546705ea83881939650b5ba7c7dc70da1d` matches the publishing workflow, registry and Release archive byte-for-byte. The complete isolated package matrix used that archive, the original published `js-longrun@0.2.0-alpha.8` archive from source `1f8a7feabb88d29edf323fa6682fab0ba3452703`, and skill candidate source `b867b5ac27313c4fd91cb425d7619c8888431408`:
+
+| Exact-package consumer check | Node 24.22.1 | Node 22.13.0 |
+| --- | ---: | ---: |
+| Full skill suite | 60/60 | 60/60 |
+| Longrun package check and full suite | 213/213 | 213/213 |
+| Independent host unit/integration suite | 172/172 | Not run |
+| Synthetic managed-command intake and notifications | 1/1 | Not run |
+
+All final matrix runs had zero failures, cancellations or skips. One SDK peer served all consumers, and **343 SDK + 31 longrun archived files** retained identical bytes and full modes before and after testing; longrun was not repacked. The first host suite ran alongside four other suites and passed **171/172**, failing an existing 30 ms crash-fixture lease while claiming its first item. The unchanged standard command passed **172/172** when rerun alone. That initial failure is retained; no implementation, timeout or assertion was changed to make it pass. Matrix counts overlap across Node versions and are not a sum of unique tests.
+
+Separate clean registry consumers on Node **24.22.1** / npm **11.19.1** verified exact SDK alpha.1 installation, public observer and CLI smoke, rejection of missing state without creating runtime state, registry signatures and signed provenance. A second consumer installed unchanged longrun alpha.8 with alpha.1, verified a single exact SDK peer and both packages' signed attestations, then checked the original longrun tag and Release assets. The SDK peer's attestation binds the exact publishing source/run above. Hashes and release identities are in the [alpha.1 publication record](releasing.md#0180-alpha1-publication).
+
+These are source/package and synthetic channel checks. They establish neither deployment nor real model, human approval or external message delivery. The original **4/5 red cleanup regression** and later **17/17** correction remain above; the correction does not replay failed notices, renew retry budgets or change a host business schedule.
 
 ## State and error contract checks
 

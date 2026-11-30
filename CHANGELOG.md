@@ -2,7 +2,7 @@
 
 ## 0.18.0-alpha.1 — 2026-11-30
 
-Development candidate; publication and deployment have not been established by the checks below.
+Published to npm `alpha` through the verified GitHub trusted workflow. See the [publication record](docs/releasing.md#0180-alpha1-publication) for exact source, archive and provenance. Deployment and real channel delivery remain separate checks.
 
 - Keep a terminal Worker's result coordination stable while that same run releases its execution lane after committing its report. Match the original public ticket, domain, assignment and run, require `resultCommitted: true`, and retain any background-held or other active lease as running.
 - Derive the scoped status from current business state rather than assuming completion. Preserve cancelled, interrupted, queued, waiting and failed outcomes, material redaction, actual expanded-read dependencies and authority checks. Public ticket/observer status continues to represent retained execution ownership.
