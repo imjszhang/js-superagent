@@ -2,6 +2,8 @@
 
 ## 0.18.0-alpha.0 — 2026-11-30
 
+Published to npm `alpha` through the verified GitHub trusted workflow. See the [publication record](docs/releasing.md#0180-alpha0-publication) for the original source, archive and provenance; deployment remains a separate step.
+
 - Replace broad project snapshots for coordinated result/report/ended events with event-scoped input, verified host dependencies and isolated per-attempt sessions. Preserve bounded cross-ticket reads and authorized multi-action coordination.
 - Require workEventContextVersion 1 from work-event assessors. Keep event, material, target, authority, deadline and Outbox checks; unrelated progress does not invalidate an independent result.
 - Persist attempt diagnostics atomically, distinguish authority from retryable context changes, and separate current status from historical errors in SDK/CLI/HTTP/UI.

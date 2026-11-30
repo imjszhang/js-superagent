@@ -4,9 +4,9 @@
 
 支持通过注册表接入 Codex、DSH 和 Cursor 等执行端。状态保存在项目独立的 SQLite 数据库中；初始化不会自动启动执行或后台服务。
 
-开发候选 **0.18.0-alpha.0** 将工作结果协调限制在事件相关上下文，并隔离每次尝试的模型会话。保留实际读取、材料、授权和 Outbox 校验，成功后的旧错误单列为历史诊断。执行采用 schema 18，历史失败不自动恢复，宿主业务周期不变。见[工作结果上下文](docs/work-event-context.md)。候选验证、正式发布与部署分别记录。
+当前版本 **0.18.0-alpha.0** 已于 2026-11-30（北京时间）通过 GitHub 受信流程发布至 npm `alpha` 渠道，原始归档、注册表签名、来源证明和独立安装均已核验，见[正式发布记录](docs/releasing.md#0180-alpha0-publication)与[验证范围](docs/work-event-validation.md)。工作结果协调使用事件相关上下文，并隔离每次尝试的模型会话；保留实际读取、材料、授权和 Outbox 校验，成功后的旧错误单列为历史诊断。执行采用 schema 18，历史失败不自动恢复，宿主业务周期不变，详见[工作结果上下文](docs/work-event-context.md)。发布不会自动升级已有部署，也不代表真实模型或渠道送达已通过验收。
 
-当前版本 **0.17.0-alpha.0** 已于 2026-11-30（北京时间）通过 GitHub 受信流程发布至 npm `alpha` 渠道，来源、注册表签名和独立安装均已核验，见[正式发布记录](docs/releasing.md#0170-alpha0-publication)与[验证范围](docs/phased-jobs-validation.md)。受管工具调用绑定到本轮统一执行预算，取消管理器创建时开始的独立调用窗口；命令超时、后台收尾和预览租期分别管理。旧 `maxDurationMs` 配置必须在停服后明确替换，运行采用 schema 17，详见[执行预算与清理](docs/execution-budget.md)。发布不会自动升级已有部署、重试历史工单或改变消费者采集周期；真实业务与渠道送达仍需单独验收。
+此前发布的 **0.17.0-alpha.0** 将受管工具调用绑定到本轮统一执行预算，取消管理器创建时开始的独立调用窗口；命令超时、后台收尾和预览租期分别管理。旧 `maxDurationMs` 配置必须在停服后明确替换，详见[执行预算与清理](docs/execution-budget.md)、[正式发布记录](docs/releasing.md#0170-alpha0-publication)与[验证范围](docs/phased-jobs-validation.md)。这些执行边界继续保留。
 
 此前提供的[只读项目观察接口](docs/project-observer.md)仍可复用已有状态连接，无需初始化执行运行时。文件事件用于加快观察，宿主仍须安排周期核对，并在项目状态或身份改变时关闭失效连接，见[状态变化提示](docs/state-watch.md)。既有[飞书 App 归属](docs/feishu-source.md#一个项目一个-app)、[进程身份](docs/process-identity.md)、[DSH 兼容与迁移](docs/dsh-rc5-compatibility.md)及[宿主上下文](docs/host-context.md)边界保持不变。
 

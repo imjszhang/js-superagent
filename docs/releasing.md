@@ -2,7 +2,7 @@
 
 ## Current status
 
-Version `0.18.0-alpha.0` is the work-event-context candidate. It uses schema 18 and version-1 work-event assessors; event-scoped coordination and current-versus-historical diagnostics do not change a host business queue or cadence. Verification, trusted publication and deployment are separate stages; this candidate is not yet published.
+Version `0.18.0-alpha.0` was published on 2026-11-30 (Asia/Shanghai) through GitHub trusted publishing. The workflow archive, registry signature, signed provenance, clean registry consumer and GitHub release assets have been verified; see the [publication record](#0180-alpha0-publication). It uses schema 18 and version-1 work-event assessors. Event-scoped coordination and current-versus-historical diagnostics do not change a host business queue or cadence. Publication does not upgrade a deployment, replay historical work or establish real model/channel delivery.
 
 ## Earlier development status
 
@@ -273,3 +273,28 @@ Validation scopes remain separate:
 - The earlier macOS directory-event limitation remains a recorded host observation. The same original real-event tests passed in PR CI; no mock, assertion relaxation or reconciliation change was used to conceal the local failures.
 
 This release replaces the independent managed-tool invocation window with admitted-run execution scopes, per-command/child bounds, assignment background settlement and explicit preview leases. There is no legacy budget execution mode. Old `maxDurationMs` settings require stopped, revision-checked replacement; schema 17 prevents older writers from treating the new state as compatible. DSH bridge v2 sessions and v2 active handoff leases have explicit upgrade boundaries; historical evidence is retained without automatic replay. Publication does not upgrade hosts, change consumer business cadence, recover historical failures or establish real model/channel delivery.
+
+## 0.18.0-alpha.0 publication
+
+Published on 2026-11-30 (Asia/Shanghai) through [attempt 1 of the trusted workflow](https://github.com/imjszhang/js-superagent/actions/runs/46338752801/attempts/1) from clean source commit [`bc1fe2b3382ad3e7c72624d0c82b453c1bb3d490`](https://github.com/imjszhang/js-superagent/commit/bc1fe2b3382ad3e7c72624d0c82b453c1bb3d490), merged by [PR #37](https://github.com/imjszhang/js-superagent/pull/37). This single OIDC run completed successfully; [main CI](https://github.com/imjszhang/js-superagent/actions/runs/46338708458) passed at the same source.
+
+The [annotated tag and prerelease](https://github.com/imjszhang/js-superagent/releases/tag/v0.18.0-alpha.0) retain the original [workflow archive](https://github.com/imjszhang/js-superagent/releases/download/v0.18.0-alpha.0/js-superagent-0.18.0-alpha.0.tgz) and [preparation manifest](https://github.com/imjszhang/js-superagent/releases/download/v0.18.0-alpha.0/manifest.json). The downloaded release assets were checked against the verified workflow artifact. Tag object `5a410fd8f03728c9b7c462a6a379598ce80c1c63` resolves to the exact source above. This later documentation update does not move that tag or replace either asset.
+
+| Artifact | Verified identity |
+| --- | --- |
+| Package | `js-superagent@0.18.0-alpha.0` |
+| Archive SHA-256 | `2607187f6bd1da7969825c9a65ae47a1f19c66a0ed2ebdc762955fb2fa8af376` |
+| Registry integrity | `sha512-PfxwD5KPQmTVXTaJfvJ2m9fr9qDdLhHriJPc7ZgvyHA145SWVsa6cIfiXwNCBK7+VvXv2Nc/t4jv/SlPTw5IHg==` |
+| Manifest SHA-256 | `242ff2af0947ee9d2c9428676a6717ed71bfd5d5c35ec67c0d5b77dc79e21dc7` |
+
+The final local candidate, workflow artifact and registry archive were byte-identical. The manifest records the released source with `sourceDirty: false`; its `published: false` field describes preparation, while the completed workflow and registry establish publication. At verification, `alpha` pointed to `0.18.0-alpha.0`; historical `latest` remained `0.14.0-alpha.0`.
+
+A clean registry consumer on Node **24.22.1** and npm **11.19.1** installed the exact version with lifecycle scripts disabled, checked lockfile integrity and loaded the SDK and CLI. The public observer reported capability version 1 and rejected missing state without creating runtime state. Registry signature and signed SLSA provenance verification passed with empty invalid/missing lists. The verified payload binds this archive digest, repository, released source, `.github/workflows/publish.yml`, `refs/heads/main` and attempt 1; its SHA-256 is `17e11049268ee533deb607d86582557e557a5b0af06dcd2882fc57eeb1c67aac`.
+
+Validation scopes remain separate:
+
+- [Final PR CI](https://github.com/imjszhang/js-superagent/actions/runs/46337436062) passed **2,022/2,022 Node tests**, **154/154 core**, **154/154 SQLite** and **208/208 minimum-supported Node 22.13 contracts**. Main CI passed, and the publishing workflow independently passed the same full Node/core/SQLite preparation, declarations, upstream-core verification and clean-package checks.
+- The final isolated consumer used this SDK archive with `js-longrun@0.2.0-alpha.8` and skill source `241be354b6cafef8689a894ca21c0d33dcdb43d6`. Skill **60/60** and longrun **213/213** passed separately on Node **24.22.1** and **22.13.0**. An independent host passed **172/172** plus one synthetic intake/notification acceptance test. All had zero failures, cancellations or skips; the SDK and longrun shared one SDK peer, and **343 + 31 archived files** remained byte-identical after testing.
+- Earlier storage-fixture failures and local native-directory-event limitations remain in [work-event validation](work-event-validation.md). No directory-event assertion or timeout was relaxed; successful CI is a separate observation, not a rewrite of local failures.
+
+This release scopes work-result coordination to verified event facts and actual dependencies, separates historical failures from current status and preserves bounded pause/stop recovery. Execution uses schema 18 and requires `workEventContextVersion: 1` for coordinated work results. Stop affected services before the documented upgrade; an older writer must not open upgraded state. Installation and publication do not enable business tasks, change host queues or cadence, retry historical failures or establish real model/channel delivery.
