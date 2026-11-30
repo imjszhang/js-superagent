@@ -1,6 +1,6 @@
 # Work-event context and coordination-state validation
 
-Date: 2026-11-30. Scope: isolated source validation of the work-event-context candidate. No production state, real model session, channel message or host business job was used by these checks. This record is not publication, deployment or live-delivery evidence.
+Date: 2026-11-30. Scope: isolated source and package validation of `0.18.0-alpha.0`, followed by the final CI and publication checks recorded below. No production state or real model/channel was used by these checks; the host intake acceptance executes only a synthetic local command. Publication is established separately by the [verified release record](releasing.md#0180-alpha0-publication). Neither validation nor publication establishes deployment or live delivery.
 
 ## State and error contract checks
 
@@ -36,7 +36,7 @@ node --import ./test/helpers/state-home.mjs --test \
 
 This rerun includes the original host-facts transient-retry receipt test; no assertion was weakened to hide either defect. The counts above overlap and must not be added together as a unique-test total.
 
-Full SDK release checks, minimum-supported Node checks, clean-package installation and end-to-end delivery are separate gates. Their results must be added after they have actually run; unit results do not establish them.
+Full SDK release checks, minimum-supported Node checks, clean-package installation and end-to-end delivery are separate gates. The completed CI and package results are recorded below; the unit results alone do not establish those outcomes or live delivery.
 
 ## Reviewed work-event candidate
 
@@ -44,10 +44,33 @@ Independent source review identified four concrete integration defects before re
 
 The reviewed Node 24 target run passed **58/58** across coordination state, explicit routing, work-event context/materials, material result notifications and PR review runtime. Minimum Node **22.13.0** passed **63/63**, adding the new contract/schema tests. Neither run had failures, cancellations or skips. The material notification fixture emits two real structured progress reports through the synthetic Worker API before its terminal report and verifies one simulated channel delivery. These tests do not use a real account or native model.
 
-The separate core and SQLite suites each passed **154/154**. Build, public type checks, upstream-core verification, release metadata and clean-package smoke passed. The first full local Node run finished with **2,004/2,010 passed**, six failures, zero cancellations and zero skips. Two old explicit-routing assertions expected generic error prose/inspection instead of the new typed owner/authority rejection; their updated assertions require the concrete rejection and pass in the focused runs above. The future-schema rejection fixture still used 18, which is now supported; it now tests 19, and the storage/schema/upgrade group passes **27/27**. The remaining three native directory-event tests reproduce the previously recorded local host limitation: their unchanged serial rerun passed the asynchronous-reader test and failed the three real-event tests. No watch assertion, timeout or fallback behavior was changed to conceal that observation. Final complete CI and publication evidence remain separate gates.
+The separate core and SQLite suites each passed **154/154**. Build, public type checks, upstream-core verification, release metadata and clean-package smoke passed. Before the candidate was frozen, the first full local Node run finished with **2,004/2,010 passed**, six failures, zero cancellations and zero skips; this was not a run of the final `522a46f` source. Two old explicit-routing assertions expected generic error prose/inspection instead of the new typed owner/authority rejection; their updated assertions require the concrete rejection and pass in the focused runs above. The future-schema rejection fixture still used 18, which is now supported; it now tests 19, and the storage/schema/upgrade group passes **27/27**. The remaining three native directory-event tests reproduce the previously recorded local host limitation: their unchanged serial rerun passed the asynchronous-reader test and failed the three real-event tests. No watch assertion, timeout or fallback behavior was changed to conceal that observation. The later complete CI and publication results below do not erase these earlier failed observations.
 
 ## Runtime interruption regression
 
 Review found that classifying ordinary active pause/stop/abort as authority withdrawal would make pending notifications terminal. Pure runtime interruption now records the trusted `execution-control` / `interrupted` conflict and retains the original finite retry cycle. Owner/generation rejection still prevents obsolete callbacks from writing anything; current policy, route and disclosed-material authorization are checked before interruption, and true withdrawal remains terminal. The original deadline and attempt cap are not renewed.
 
 The expanded Node 24 group passed **95/95**, without failures, cancellations or skips. It includes the earlier 74-contract group, coordination-state checks, the new material-withdrawal-plus-pause regression and eight interruption tests. The eight lifecycle tests also passed separately after fixture environment cleanup. They cover active result and operator pause/resume, stop/reopen, unchanged event identity and deadline, a new generation, one simulated delivery, authority priority, expired deadlines and attempt exhaustion. These counts overlap earlier groups and are not a sum of unique tests. They use synthetic accounts and do not establish real channel delivery.
+
+## Final CI and published-package verification
+
+[The first CI run](https://github.com/imjszhang/js-superagent/actions/runs/46336861800) at `9ab7650` passed **2,012/2,013** Node tests and **198/199** minimum-Node contracts. Both jobs failed only on the future-schema fixture that still treated supported schema 18 as unsupported. The fixture was corrected to schema 19 without weakening its rejection assertions. The later runtime-interruption regressions were also added before the final run; those additions explain why the final suite counts differ.
+
+[Final PR CI](https://github.com/imjszhang/js-superagent/actions/runs/46337436062) passed **2,022/2,022 Node tests**, **154/154 core**, **154/154 SQLite** and **208/208** contracts on the minimum supported Node **22.13.0**, with no failures or skips. [Main CI](https://github.com/imjszhang/js-superagent/actions/runs/46338708458) then passed at released source `bc1fe2b3382ad3e7c72624d0c82b453c1bb3d490`. The [single publishing run, attempt 1](https://github.com/imjszhang/js-superagent/actions/runs/46338752801/attempts/1), completed successfully and independently ran the full **2,022 + 154 + 154** test preparation plus build, declarations, upstream-core checks and clean-package smoke. These complete CI runs include the original native-directory-event tests; their success does not erase the local host limitation above.
+
+The final local candidate archive from source `522a46fc74f237f70dec971dae17ee4eb5624cfa` matches the workflow, registry and retained release archive byte-for-byte. The different source identity of the published merge is recorded in its manifest and provenance; the tag remains on the exact publishing source. A separate clean registry consumer verified SDK/CLI loading, observer capability, missing-state rejection without state creation, exact package integrity, registry signatures and signed provenance. Exact digests and source/workflow identities are in the [publication record](releasing.md#0180-alpha0-publication).
+
+The complete isolated package matrix used the exact local archives, one shared SDK peer, `js-longrun@0.2.0-alpha.8` from source `10dd6753b7f23e1e9fea9a262a9e8c3144251011`, and skill source `241be354b6cafef8689a894ca21c0d33dcdb43d6`:
+
+| Consumer check | Node 24.22.1 | Node 22.13.0 |
+| --- | ---: | ---: |
+| Full skill suite against the installed pair | 60/60 | 60/60 |
+| Longrun package check and full suite | 213/213 | 213/213 |
+| Independent host unit/integration suite | 172/172 | Not run |
+| Synthetic managed-command intake and notifications | 1/1 | Not run |
+
+All six matrix runs had zero failures, cancellations or skips. Packing and installation used disabled lifecycle scripts after an explicit SDK build. Longrun test/scripts/lockfile additions were verification-only; **343 SDK files and 31 longrun files** were compared against their archives after testing with zero differences. The synthetic host test preserves each of two original messages, executes the actual authorized local queue command once per message, completes both result events on their first attempt and sends each notification once through a simulated channel. It opens no collection batch and retains the host's 30-minute cadence. It does not test a real account, model, business collection or external delivery.
+
+Initial consumer failures were retained and corrected at their actual boundary. A noncanonical macOS `/tmp` runtime-home path and an outer environment override of a fixture's saved home were correctly refused; the validation runner now uses canonical paths and the standard longrun fixture environment. The skill's trial test had asserted the old development peer's project-local layout; it now verifies the modern public runtime layout with an explicit isolated home, retaining the original source-state/artifact assertions. The host's simulated Feishu API was completed with the required read/reply methods before rerunning the unchanged notification-count assertions. No runtime permission check or business assertion was weakened to obtain the final matrix.
+
+Publication is complete. Project deployment, approved recovery of historical failures and real model/channel acceptance require separate evidence; none is implied by these CI or synthetic consumer results.
