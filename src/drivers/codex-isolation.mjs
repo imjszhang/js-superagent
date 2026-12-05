@@ -35,7 +35,9 @@ export function assertCodexIsolation(result, policy) {
 export async function readCodexIsolationConfig({ executable, cwd, env, args, signal, threadId, policy }) {
   if (signal?.aborted) throw failure();
   const clientInfo = { name: 'js-superagent-isolation', version: '1' };
-  const child = spawn(executable, ['app-server', '--stdio', '--startup-client-info', JSON.stringify(clientInfo), ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  // Startup client info selects the managed-auth bootstrap on newer Codex builds.
+  // Ordinary stdio clients identify themselves in initialize below.
+  const child = spawn(executable, ['app-server', '--stdio', ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let result, pending = '', bytes = 0, settled = false, stopTimer;const decoder = new StringDecoder('utf8');
   const closed = new Promise(resolve => child.once('close', resolve));
   const stop = () => {

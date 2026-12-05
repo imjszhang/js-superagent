@@ -59,8 +59,11 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { appendFileSync } from 'node:fs';
 const send = value => console.log(JSON.stringify(value));
+let isolationProbe = false;
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
+  if(request.method === 'initialize') isolationProbe = request.params.clientInfo.name === 'js-superagent-isolation';
+  if(isolationProbe){if(request.method === 'initialize')send({id:request.id,result:{}});else if(request.method === 'config/read')send({id:request.id,result:__isolationConfig()});continue;}
   appendFileSync(${JSON.stringify(join(root, 'transport.jsonl'))}, JSON.stringify(request) + '\\n');
   if (request.method === 'initialize') send({ id: request.id, result: {} });
   else if (request.method === 'config/read') send({ id: request.id, result: __isolationConfig() });
