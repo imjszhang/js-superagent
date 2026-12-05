@@ -53,3 +53,15 @@ test('coordinator role flags require explicit support and effective values rathe
   }
   const worker=await prepareCodexIsolation(good);assert.deepEqual(worker.requiredFeatures,{});
 });
+
+test('ordinary stdio probes avoid managed-auth startup flags', async t => {
+  const f = fixture(t);
+  const source = readFileSync(f.executable, 'utf8').replace(
+    'const __isolationArgs = process.argv.slice(2);',
+    "const __isolationArgs = process.argv.slice(2); if (__isolationArgs.some(arg => ['--startup-client-info', '--startup-oauth', '--print-startup-config'].includes(arg))) process.exit(64);"
+  );
+  writeFileSync(f.executable, source);
+  const policy = await prepareCodexIsolation(f);
+  await recheckCodexIsolation(f, policy);
+  assert.equal(existsSync(join(f.cwd, 'unexpected-execution')), false);
+});

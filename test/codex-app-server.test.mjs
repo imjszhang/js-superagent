@@ -23,9 +23,11 @@ const send=value=>process.stdout.write(JSON.stringify(value)+'\\n');
 const threadId=${JSON.stringify(sessionId)},turnId='turn-1',submitted=[];
 let finished=false;
 const finish=()=>{if(finished)return;finished=true;send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:'final_answer',text:JSON.stringify({state:'ready',summary:'Applied requirements',artifacts:[],question:null,...${JSON.stringify(report)},acknowledgedInputIds:${ack === 'submitted' ? 'submitted' : JSON.stringify(ack)}})}}});send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed',items:[]}}});};
-${raw}
+let isolationProbe = false;
 createInterface({input:process.stdin}).on('line',line=>{
- const request=JSON.parse(line);if(request.method==='initialize'&&request.params.clientInfo.name==='js-superagent-isolation')return send({id:request.id,result:{}});
+ const request=JSON.parse(line);
+ if(request.method==='initialize'){isolationProbe=request.params.clientInfo.name==='js-superagent-isolation';if(!isolationProbe){${raw}}}
+ if(isolationProbe){if(request.method==='initialize')return send({id:request.id,result:{}});if(request.method==='config/read')return send({id:request.id,result:__isolationConfig()});return;}
  if(request.method==='config/read'){${configRead || 'return send({id:request.id,result:__isolationConfig()});'}}
  if(request.method==='initialized')return;
  appendFileSync(process.cwd()+'/calls.jsonl',line+'\\n');
