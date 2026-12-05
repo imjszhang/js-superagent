@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0-alpha.3 — 2026-12-06
+
+- Fix isolation preflight with ChatGPT bundled Codex 0.174.0-alpha.17 by using ordinary stdio startup and the existing initialize identity handshake.
+- Verify compatibility with standalone Codex 0.173.0 and cover managed-auth startup flag rejection in regression tests.
+
 ## 0.18.0-alpha.2 — 2026-11-30
 
 Published through the verified GitHub trusted workflow; see the [source, archive and validation record](docs/releasing.md#0180-alpha2-publication). Deployment remains separate.
