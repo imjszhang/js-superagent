@@ -1181,7 +1181,7 @@ export function createGitHubRepositorySource(config:GitHubConfig,options?:{
 }):SourceAdapter;
 export function createGitHubNotificationsSource(config:GitHubConfig, options?:Parameters<typeof createGitHubRepositorySource>[1]):SourceAdapter;
 export interface ManagedJobsSettings {
-  profiles:Record<string,({kind:'command';preview?:{url:string;ttlMs?:number}} & Omit<VerificationProfile,'kind'>)|{kind:'agent';version:string;instruction:string;paths:string[];timeoutMs?:number;maxTurns?:number}>;
+  profiles:Record<string,({kind:'command';preview?:{url:string;ttlMs?:number};/** Keep the parent scheduling slot held while waiting on this command (and while it remains active in the same manager). Strictly serializes project execution when maxWorkers is 1; with maxWorkers > 1 it only holds the caller's own slot rather than acting as a cross-worker mutex. */ holdSlot?:boolean} & Omit<VerificationProfile,'kind'>)|{kind:'agent';version:string;instruction:string;paths:string[];timeoutMs?:number;maxTurns?:number}>;
   paths:string[];limits?:{maxJobs?:number;maxActive?:number;maxDepth?:number;backgroundTimeoutMs?:number;maxPreviewTtlMs?:number};
   lifecycle?:'turn'|'assignment';childWorkspace?:'project'|'parent-snapshot';
   childExecution?:Omit<NonNullable<ExecutorSettings['execution']>,'enableAgentTools'|'contextLimits'>;

@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createProjectAgent } from './helpers/runtime-fixture.mjs';
 import { fakeCodexIsolationPrelude } from './helpers/codex-isolation-fixture.mjs';
 
@@ -63,6 +63,51 @@ test('in-place managed jobs retain capacity until their parent returns', { timeo
   assert.deepEqual(started, ['parent']); assert.equal(runtime.schedulerStatus().active.some(item => item.yielded), false);
   await until(() => [parent, second].every(ticket => runtime.get(ticket.id).status === 'completed'));
   assert.deepEqual(started, ['parent', 'second']);
+});
+
+test('holdSlot command profile serializes tickets with maxWorkers:1 while preserving git worktree isolation', { timeout: 15_000 }, async t => {
+  const projectRoot = realpathSync(mkdtempSync(join(tmpdir(), 'js-superagent-jobs-holdslot-')));
+  const git = args => execFileSync('git', args, { cwd: projectRoot, stdio: 'ignore' });
+  writeFileSync(join(projectRoot, 'example.txt'), 'unchanged\n');
+  git(['init', '-b', 'main']);
+  git(['config', 'user.email', 'test@example.invalid']);
+  git(['config', 'user.name', 'Test User']);
+  git(['add', 'example.txt']);
+  git(['commit', '-m', 'Initial commit']);
+  const releaseFile = join(projectRoot, '.release-first');
+  const started = [], workspaces = [];
+  let firstJobId;
+  const runtime = createProjectAgent({ projectRoot, workspace: 'auto', driver: { async run(input) {
+    started.push(input.ticket.text);
+    workspaces.push(input.workspace.mode);
+    if (input.ticket.text === 'first') {
+      firstJobId = input.jobs.launch({ profileId: 'exclusive' }).id;
+      assert.equal((await input.jobs.wait(firstJobId)).status, 'completed');
+    }
+    return { status: 'completed', summary: 'Verified' };
+  } } }).init();
+  t.after(async () => { writeFileSync(releaseFile, 'cleanup'); await runtime.stop(); runtime.close(); rmSync(projectRoot, { recursive: true, force: true }); });
+  configure(runtime, {
+    exclusive: {
+      kind: 'command', version: '1', command: process.execPath,
+      args: ['-e', `const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(releaseFile)})){clearInterval(timer);}},10);`],
+      environment: 'host', allowHostExecution: true, timeoutMs: 20_000, holdSlot: true,
+    },
+  });
+  const first = runtime.submit({ text: 'first' }), second = runtime.submit({ text: 'second' });
+  runtime.start({ intervalMs: 10 });
+  await until(() => firstJobId && runtime.listJobs(first.id).find(job => job.id === firstJobId)?.guardians.length >= 2);
+  await delay(150);
+  const status = runtime.schedulerStatus();
+  assert.equal(status.active.length, 1);
+  assert.equal(status.active.some(item => item.yielded), false);
+  assert.deepEqual(started, ['first']);
+  assert.equal(runtime.get(second.id).status, 'queued');
+  assert.deepEqual(workspaces, ['worktree']);
+  writeFileSync(releaseFile, 'done');
+  await until(() => [first, second].every(ticket => runtime.get(ticket.id).status === 'completed'));
+  assert.deepEqual(started, ['first', 'second']);
+  assert.deepEqual(workspaces, ['worktree', 'worktree']);
 });
 
 test('stop persists cancellation of running managed jobs before releasing ownership and survives reopen', { timeout: 10_000 }, async t => {

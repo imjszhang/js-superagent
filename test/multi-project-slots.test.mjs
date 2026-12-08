@@ -73,3 +73,56 @@ test('finite machine capacity rejects a child wait that explicitly keeps the par
   children(runtime); runtime.submit({ text: 'parent' }); await runtime.runNext();
   assert.match(rejection.message, /slot|capacity|handoff|releaseSlot/i); assert.equal(f.machine.status().slots.length, 0);
 });
+
+test('finite machine capacity permits a holdSlot command wait without deadlocking or throwing', { timeout: 12000 }, async t => {
+  const f = fixture(t);
+  let activeDuringWait = 0, jobStatus;
+  const runtime = f.runtime('holdslot-command', { async run(input) {
+    const handle = input.jobs.launch({ profileId: 'exclusive' });
+    const waitPromise = input.jobs.wait(handle.id);
+    await until(() => input.jobs.get(handle.id).status === 'running');
+    activeDuringWait = f.machine.status().slots.filter(slot => slot.active).length;
+    jobStatus = (await waitPromise).status;
+    return { status: 'completed', summary: 'Complete' };
+  } });
+  runtime.configureJobs({
+    paths: ['example.txt'],
+    profiles: {
+      exclusive: { kind: 'command', version: '1', command: process.execPath, args: ['-e', 'setTimeout(()=>{},120)'], environment: 'host', allowHostExecution: true, timeoutMs: 10_000, holdSlot: true },
+    },
+  }, { expectedRevision: 0 });
+  const ticket = runtime.submit({ text: 'parent' });
+  await runtime.runNext();
+  assert.equal(activeDuringWait, 1);
+  assert.equal(jobStatus, 'completed');
+  assert.equal(runtime.get(ticket.id).status, 'completed');
+  assert.equal(f.machine.status().slots.length, 0);
+});
+
+test('finite machine capacity rejects waiting on a child agent while a holdSlot command is active', { timeout: 12000 }, async t => {
+  const f = fixture(t);
+  let rejection;
+  const runtime = f.runtime('holdslot-child-conflict', { async run(input) {
+    if (input.ticket.text === 'parent') {
+      const cmd = input.jobs.launch({ profileId: 'exclusive' });
+      const child = input.jobs.launch({ profileId: 'child' });
+      try { await input.jobs.wait(child.id); } catch (error) { rejection = error; }
+      assert.ok(rejection, 'Child wait while holding the single machine slot must fail fast');
+      await input.jobs.cancel(child.id);
+      await input.jobs.cancel(cmd.id);
+    }
+    return { status: 'completed', summary: 'Complete' };
+  } });
+  runtime.configureJobs({
+    paths: ['example.txt'],
+    profiles: {
+      exclusive: { kind: 'command', version: '1', command: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'], environment: 'host', allowHostExecution: true, timeoutMs: 10_000, holdSlot: true },
+      child: { kind: 'agent', version: '1', instruction: 'Read example.txt and report the result.', paths: ['example.txt'] },
+    },
+    childExecution: { driver: 'fixture' },
+  }, { expectedRevision: 0 });
+  runtime.submit({ text: 'parent' });
+  await runtime.runNext();
+  assert.equal(rejection.code, 'MACHINE_CHILD_CAPACITY');
+  assert.equal(f.machine.status().slots.length, 0);
+});

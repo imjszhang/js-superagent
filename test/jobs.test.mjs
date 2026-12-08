@@ -358,3 +358,94 @@ test('child read continuation restores its outer cancellation timer without exte
   assert.equal(manager.get(handle.id).status, 'running'); cleanup.release();
   assert.equal((await handle.done).status, 'timed-out');
 });
+
+test('command profile holdSlot validates booleans, rejects agent profiles, and preserves omitted profileDigest', async t => {
+  const baseCommand = { kind: 'command', version: '1', command: process.execPath, args: ['-e', 'console.log(1)'], environment: 'host', allowHostExecution: true };
+  const omitted = normalizeManagedJobsSettings({ paths: ['example.txt'], profiles: { check: baseCommand } });
+  const explicitUndefined = normalizeManagedJobsSettings({ paths: ['example.txt'], profiles: { check: { ...baseCommand, holdSlot: undefined } } });
+  assert.equal(Object.hasOwn(omitted.profiles.check, 'holdSlot'), false);
+  assert.deepEqual(explicitUndefined, omitted);
+  assert.equal(createHash('sha256').update(JSON.stringify(explicitUndefined.profiles.check)).digest('hex'),
+    createHash('sha256').update(JSON.stringify(omitted.profiles.check)).digest('hex'));
+  const enabled = normalizeManagedJobsSettings({ paths: ['example.txt'], profiles: { check: { ...baseCommand, holdSlot: true } } });
+  assert.equal(enabled.profiles.check.holdSlot, true);
+  assert.deepEqual(normalizeManagedJobsSettings(enabled), enabled);
+  const disabled = normalizeManagedJobsSettings({ paths: ['example.txt'], profiles: { check: { ...baseCommand, holdSlot: false } } });
+  assert.equal(disabled.profiles.check.holdSlot, false);
+  assert.deepEqual(normalizeManagedJobsSettings(disabled), disabled);
+  for (const invalid of ['true', 1, null, {}, []]) {
+    assert.throws(() => normalizeManagedJobsSettings({ paths: ['example.txt'], profiles: { check: { ...baseCommand, holdSlot: invalid } } }), /holdSlot must be a boolean/);
+  }
+  assert.throws(() => normalizeManagedJobsSettings({
+    paths: ['example.txt'],
+    profiles: { child: { kind: 'agent', version: '1', instruction: 'Edit example.txt', paths: ['example.txt'], holdSlot: true } },
+  }), /Invalid child agent profile/);
+  assert.throws(() => normalizeManagedJobsSettings({
+    paths: ['example.txt'],
+    profiles: { child: { kind: 'agent', version: '1', instruction: 'Edit example.txt', paths: ['example.txt'], holdSlot: false } },
+  }), /Invalid child agent profile/);
+
+  const fOmitted = fixture(t);
+  const fHold = fixture(t);
+  fHold.options.profiles.check = { ...fHold.options.profiles.check, holdSlot: true };
+  const mOmitted = fOmitted.manager(), mHold = fHold.manager();
+  t.after(async () => { await mOmitted.close(); await mHold.close(); });
+  const rOmitted = await mOmitted.launch({ profileId: 'check' }).done;
+  const rHold = await mHold.launch({ profileId: 'check' }).done;
+  assert.equal(rOmitted.status, 'completed');
+  assert.equal(rHold.status, 'completed');
+  assert.equal(rOmitted.profileDigest, createHash('sha256').update(JSON.stringify(normalizeManagedJobsSettings({ paths: ['example.txt'], profiles: { check: fOmitted.options.profiles.check } }).profiles.check)).digest('hex'));
+  assert.notEqual(rHold.profileDigest, rOmitted.profileDigest);
+});
+
+test('holdSlot keeps the parent slot held during single and parallel waits while holdSlot:false still yields', async t => {
+  const waitCmd = file => ({ kind: 'command', version: '1', command: process.execPath,
+    args: ['-e', `const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file)})){clearInterval(timer);}},5);`],
+    environment: 'host', allowHostExecution: true });
+
+  const f = fixture(t, { limits: { maxJobs: 8, maxActive: 3 } });
+  const releaseExclusive = join(f.root, 'release-exclusive');
+  const releaseOrdinary = join(f.root, 'release-ordinary');
+  const releaseFalse = join(f.root, 'release-false');
+  f.options.profiles.exclusive = { ...waitCmd(releaseExclusive), holdSlot: true };
+  f.options.profiles.ordinary = waitCmd(releaseOrdinary);
+  f.options.profiles.explicitFalse = { ...waitCmd(releaseFalse), holdSlot: false };
+  const manager = f.manager(); t.after(() => manager.close());
+
+  // Parallel waits (ordinary wait initiated before exclusive wait) must not yield while exclusive is active.
+  const exclusive = manager.launch({ profileId: 'exclusive' });
+  const ordinary = manager.launch({ profileId: 'ordinary' });
+  const waits = Promise.all([manager.wait(ordinary.id, { releaseSlot: true }), manager.wait(exclusive.id, { releaseSlot: true })]);
+  await until(() => manager.get(exclusive.id).guardians.length >= 2 && manager.get(ordinary.id).guardians.length >= 2);
+  assert.deepEqual(f.slots, []);
+  writeFileSync(releaseOrdinary, 'go');
+  writeFileSync(releaseExclusive, 'go');
+  const results = await waits;
+  assert.ok(results.every(item => item.status === 'completed'));
+  assert.deepEqual(f.slots, []);
+
+  // Same-tick batch: wait(ordinary) queued right before launch(exclusive) must also avoid yielding.
+  const releaseOrdinary2 = join(f.root, 'release-ordinary-2');
+  const releaseExclusive2 = join(f.root, 'release-exclusive-2');
+  f.options.profiles.ordinary2 = waitCmd(releaseOrdinary2);
+  f.options.profiles.exclusive2 = { ...waitCmd(releaseExclusive2), holdSlot: true };
+  const m2 = f.manager(); t.after(() => m2.close());
+  const o2 = m2.launch({ profileId: 'ordinary2' });
+  const wO2 = m2.wait(o2.id);
+  const e2 = m2.launch({ profileId: 'exclusive2' });
+  const wE2 = m2.wait(e2.id);
+  await until(() => m2.get(o2.id).guardians.length >= 2 && m2.get(e2.id).guardians.length >= 2);
+  assert.deepEqual(f.slots, []);
+  writeFileSync(releaseOrdinary2, 'go');
+  writeFileSync(releaseExclusive2, 'go');
+  assert.ok((await Promise.all([wO2, wE2])).every(item => item.status === 'completed'));
+  assert.deepEqual(f.slots, []);
+
+  // Once no holdSlot command is active, holdSlot:false preserves default yield/reacquire behavior.
+  const explicit = manager.launch({ profileId: 'explicitFalse' });
+  const waitFalse = manager.wait(explicit.id);
+  await until(() => manager.get(explicit.id).guardians.length >= 2 && f.slots.length === 1);
+  writeFileSync(releaseFalse, 'go');
+  assert.equal((await waitFalse).status, 'completed');
+  assert.deepEqual(f.slots.map(event => event.held), [false, true]);
+});

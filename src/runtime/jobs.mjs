@@ -28,8 +28,9 @@ function normalizeProfile(id, profile) {
   if (!ID.test(id) || !profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('Invalid managed job profile');
   if (profile.id !== undefined && profile.id !== id) throw new Error('Managed job profile identity mismatch');
   if (profile.kind === 'command') {
-    const { kind, preview, ...settings } = profile;
-    return { kind, ...normalizeVerificationProfile({ ...settings, id, kind: 'prepare', timeoutMs: settings.timeoutMs ?? 30 * 60 * 1000 }), kind: 'command', ...(preview === undefined ? {} : { preview: normalizePreviewProfile(preview) }) };
+    const { kind, preview, holdSlot, ...settings } = profile;
+    if (holdSlot !== undefined && typeof holdSlot !== 'boolean') throw new Error('Managed job holdSlot must be a boolean');
+    return { kind, ...normalizeVerificationProfile({ ...settings, id, kind: 'prepare', timeoutMs: settings.timeoutMs ?? 30 * 60 * 1000 }), kind: 'command', ...(preview === undefined ? {} : { preview: normalizePreviewProfile(preview) }), ...(holdSlot === undefined ? {} : { holdSlot }) };
   }
   if (profile.kind !== 'agent' || Object.keys(profile).some(key => !['id', 'kind', 'version', 'instruction', 'paths', 'timeoutMs', 'maxTurns'].includes(key))) throw new Error('Invalid child agent profile');
   return { kind: 'agent', id, version: text(profile.version, 'profile.version'), instruction: text(profile.instruction, 'profile.instruction'), paths: paths(profile.paths),
@@ -132,6 +133,11 @@ export function createManagedJobs(options, shared) {
     } catch (error) {
       event(context, 'rejected', error.code ?? 'JOB_EXECUTION_CANCELLED'); throw error;
     }
+  }
+  const holdsSlot = state => state?.profile?.holdSlot === true && state.record.previewLease?.status !== 'active';
+  function hasActiveSlotHold() {
+    for (const jobId of local) if (holdsSlot(ledger.active.get(jobId))) return true;
+    return false;
   }
   function stopOrdinary(reason) {
     const work = [];
@@ -432,7 +438,7 @@ export function createManagedJobs(options, shared) {
         record.status = 'running'; record.startedAt = now(); save(record);
         try {
           if (profile.kind === 'command') {
-            const { kind, preview, ...profileFields } = profile;
+            const { kind, preview, holdSlot, ...profileFields } = profile;
             const executionProfile = normalizeVerificationProfile({ ...profileFields, kind: 'prepare', timeoutMs: Math.max(10, Date.parse(record.deadlineAt) - Date.now()) });
             record.executionBinding = commandExecutionBinding(record, executionProfile, workspace); save(record);
             const result = await runVerification({ projectRoot, workspace, profile: executionProfile, signal: controller.signal,
@@ -489,21 +495,31 @@ export function createManagedJobs(options, shared) {
       return manager.message(id, request, options);
     },
     async wait(id, { releaseSlot = true } = {}) {
+      if (typeof releaseSlot !== 'boolean') throw new Error('Invalid managed job wait releaseSlot');
       const record = get(id), state = ledger.active.get(id);
       if (!ACTIVE.has(record.status)) return record;
       if (!state) throw new Error('Job belongs to an interrupted manager; recover before waiting');
-      options.assertWait?.({record:structuredClone(record),releaseSlot});
+      const effectiveReleaseSlot = releaseSlot && !holdsSlot(state) && !hasActiveSlotHold();
+      options.assertWait?.({record:structuredClone(record),releaseSlot:effectiveReleaseSlot});
       const waitingTurn = turn, waitingParent = structuredClone(parent), waitingSlotChanged = currentSlotChanged;
       let group;
-      if (releaseSlot) {
+      if (effectiveReleaseSlot) {
         // Every concurrently waiting tool response remains blocked until capacity is reacquired.
         // Otherwise an earlier completed wait could resume the model while another wait still yielded its slot.
         while (waitGroup?.context === waitingTurn && waitGroup.closing) await waitGroup.resumed;
         if (!waitGroup || waitGroup.context !== waitingTurn) {
           let resume, reject;
           const resumed = new Promise((resolve, fail) => { resume = resolve; reject = fail; }); resumed.catch(() => {});
-          waitGroup = { context: waitingTurn, count: 0, closing: false, resumed, resume, reject,
-            released: Promise.resolve().then(() => waitingSlotChanged({ parent: waitingParent, held: false, reason: 'waiting-for-managed-job', jobId: id })) };
+          const next = { context: waitingTurn, count: 0, closing: false, yielded: false, resumed, resume, reject, released: undefined };
+          next.released = Promise.resolve().then(async () => {
+            if (hasActiveSlotHold()) {
+              options.assertWait?.({ record: structuredClone(record), releaseSlot: false });
+              return;
+            }
+            await waitingSlotChanged({ parent: waitingParent, held: false, reason: 'waiting-for-managed-job', jobId: id });
+            next.yielded = true;
+          });
+          waitGroup = next;
         }
         group = waitGroup; group.count++;
       }
@@ -515,7 +531,7 @@ export function createManagedJobs(options, shared) {
             try {
               await group.released;
               if (waitingTurn !== turn) throw rejected(waitingTurn, 'JOB_EXECUTION_INACTIVE', 'Managed job wait belongs to a superseded execution');
-              if (!closed && !signal?.aborted && waitingTurn.phase === 'active') await waitingSlotChanged({ parent: waitingParent, held: true, reason: 'managed-job-settled', jobId: id });
+              if (group.yielded && !closed && !signal?.aborted && waitingTurn.phase === 'active') await waitingSlotChanged({ parent: waitingParent, held: true, reason: 'managed-job-settled', jobId: id });
               group.resume();
             } catch (error) { group.reject(error); }
             finally { if (waitGroup === group) waitGroup = undefined; }

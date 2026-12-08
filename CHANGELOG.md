@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0-alpha.4 — 2026-12-08
+
+- Add optional boolean `holdSlot` on trusted managed command profiles (`kind: 'command'`) so `wait()` keeps the parent scheduling slot held while waiting on that command (and while any non-preview `holdSlot: true` command remains active in the same manager). Strictly serializes isolated `worktree`/`copy` executions when `maxWorkers` is `1` without acting as a cross-worker mutex when `maxWorkers > 1`.
+- Preserve existing `profileDigest`, SQLite schema 18, and default yield/reacquire behavior when `holdSlot` is omitted or `false`. Reject non-boolean values and reject `holdSlot` on `kind: 'agent'` profiles.
+- Re-check `assertWait` under `releaseSlot: false` for finite machine execution budgets so `holdSlot: true` commands run without deadlock while conflicting child-agent waits fail fast with `MACHINE_CHILD_CAPACITY`.
+
 ## 0.18.0-alpha.3 — 2026-12-06
 
 - Fix isolation preflight with ChatGPT bundled Codex 0.174.0-alpha.17 by using ordinary stdio startup and the existing initialize identity handshake.
