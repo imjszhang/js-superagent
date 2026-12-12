@@ -8,10 +8,11 @@ import { execFileSync } from 'node:child_process';
 import { createCodexAppServerDriver } from '../src/drivers/codex-app-server.mjs';
 import { PromptRegistry } from '../src/runtime/prompt-registry.mjs';
 import { resolveWorkerPolicy } from '../src/runtime/worker-policy.mjs';
-import { CODEX_HISTORY_VERSION } from '../src/drivers/codex-history.mjs';
+import { isSupportedCodexHistoryVersion, parseCodexCliVersion } from '../src/drivers/codex-history.mjs';
 
 const executable = process.env.CODEX_EXECUTABLE ?? 'codex';
-assert.equal(execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim(), `codex-cli ${CODEX_HISTORY_VERSION}`);
+const nativeVersion = parseCodexCliVersion(execFileSync(executable, ['--version'], { encoding: 'utf8' }));
+assert.ok(isSupportedCodexHistoryVersion(nativeVersion), `Unsupported codex-cli version: ${nativeVersion}`);
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'js-codex-continuity-'))), workspace = join(root, 'workspace'), nativeHome = join(root, 'native-home');
 mkdirSync(workspace); mkdirSync(nativeHome);
 let phase = 'tools', calls = 0, toolCalls = 0, session, nativePid;
@@ -94,7 +95,7 @@ try {
   assert.ok(policyFacts.some(item => item.revision === 2 && item.status === 'applied'));
   assert.ok(observations.some(item => item.runId === 'same-session' && item.state === 'ended'));
   assert.deepEqual(failures, []); assert.ok(owners.every(pid => !alive(pid)));
-  console.log(JSON.stringify({ nativeVersion: CODEX_HISTORY_VERSION, localProviderCalls: calls, nativeHostToolReconciled: true, mismatchedReceiptRejected: true,
+  console.log(JSON.stringify({ nativeVersion, localProviderCalls: calls, nativeHostToolReconciled: true, mismatchedReceiptRejected: true,
     processLossInspected: true, sameSessionResume: true, policyUpdatedInSameSession: true, nativeLifecycleObserved: true, processCleanup: true }));
 } finally {
   if (failures.length) console.error(failures.map(error => error.stack).join('\n'));

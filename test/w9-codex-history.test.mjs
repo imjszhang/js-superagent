@@ -1,10 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inspectCodexHistory, CODEX_HISTORY_VERSION, codexFailure } from '../src/drivers/codex-history.mjs';
+import { inspectCodexHistory, CODEX_HISTORY_VERSION, isSupportedCodexHistoryVersion, parseCodexCliVersion, codexFailure } from '../src/drivers/codex-history.mjs';
 const record={runId:'run-1',session:{driver:'codex-app-server',id:'session-1'},cwd:'/tmp/project',turnId:'turn-1',contextRecords:[{resource:'triggers',id:'original',version:'v1'}]};
 const history=()=>({id:record.session.id,cwd:record.cwd,cliVersion:CODEX_HISTORY_VERSION,status:{type:'notLoaded'},turns:[{id:record.turnId,status:'interrupted',itemsView:'full',items:[{type:'userMessage',clientId:'run-run-1'},{type:'commandExecution',status:'completed',exitCode:0}]}]});
 test('W9 pinned Codex history proves interrupted state only with matched terminal tools and run identity',()=>{
   assert.equal(inspectCodexHistory(history(),record).outcome,'resume');
+  for(const supported of [CODEX_HISTORY_VERSION,'0.173.0','0.177.3']){
+    const h=history();h.cliVersion=supported;
+    assert.equal(isSupportedCodexHistoryVersion(supported),true);
+    assert.equal(inspectCodexHistory(h,record).outcome,'resume');
+  }
+  for(const unsupported of ['0.165.9','0.166.0-alpha.4','unknown']){
+    const h=history();h.cliVersion=unsupported;
+    assert.equal(isSupportedCodexHistoryVersion(unsupported),false);
+    assert.equal(inspectCodexHistory(h,record),null);
+  }
+  assert.equal(parseCodexCliVersion('codex-cli 0.177.3\n'),'0.177.3');
+  assert.equal(parseCodexCliVersion('codex-cli 0.166.0-alpha.5.1'),'0.166.0-alpha.5.1');
+  assert.equal(parseCodexCliVersion('codex-cli unknown'),null);
   for(const change of [h=>h.status.type='active',h=>h.cliVersion='unknown',h=>h.cwd='/another',h=>h.turns[0].id='different',h=>h.turns[0].items[0].clientId=null,h=>h.turns[0].items[1].status='inProgress',h=>h.turns[0].items.push({type:'dynamicToolCall',status:'completed'})]){
     const h=history();change(h);assert.equal(inspectCodexHistory(h,record),null);
   }

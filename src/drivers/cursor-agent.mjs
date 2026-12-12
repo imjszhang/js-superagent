@@ -9,7 +9,7 @@ import { workerPolicyGuidance, workerPolicyObservation } from '../runtime/worker
 import { openSupervisedProcess } from './supervised-process.mjs';
 import { cursorSessionHome, isCursorChatId } from './cursor-home.mjs';
 import { createCursorExecutionObserver } from './cursor-observation.mjs';
-import { CURSOR_AGENT_VERSIONS, isSupportedCursorVersion } from './cursor-versions.mjs';
+import { MIN_CURSOR_AGENT_VERSION, CURSOR_AGENT_VERSIONS, isSupportedCursorVersion } from './cursor-versions.mjs';
 import { projectStateDirectory } from '../state-paths.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,120}$/;
@@ -53,7 +53,7 @@ export async function probeCursor(value, { signal, timeoutMs = 10000 } = {}) {
   try { result = await exec(executable, ['--version'], { env: { ...passedEnvironment(), NO_COLOR: '1' }, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8192, signal }); }
   catch { throw new Error(signal?.aborted ? 'Cursor execution cancelled during version probe' : 'Cursor executable/version probe failed'); }
   const version = result.stdout.trim();
-  if (!isSupportedCursorVersion(version)) throw new Error(`Unsupported Cursor CLI version; expected ${CURSOR_AGENT_VERSIONS.join(' or ')}`);
+  if (!isSupportedCursorVersion(version)) throw new Error(`Unsupported Cursor CLI version ${version}; expected >= ${MIN_CURSOR_AGENT_VERSION}`);
   return { executable, version };
 }
 export function cursorAuthMode(options) { return options.apiKeyEnv ? 'api-key' : 'keychain'; }

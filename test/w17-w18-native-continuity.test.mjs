@@ -134,6 +134,10 @@ test('Alpha.2 history preserves completed evidence and keeps pending queues read
   const inspected=inspectDshRecovery(pending.options,{...pending.input,diagnostics:true});
   assert.equal(inspected.reason,'native-pending-wakeup-unsupported');assert.equal(inspected.safeToResume,false);
   assert.equal(inspected.pendingInputs.pending[0].inputId,'feedback');assert.equal(readFileSync(pending.log,'utf8'),before);
-  const unknown=dshFixture(t,{nativeVersion:'0.2.2-alpha.999'});
-  assert.equal(inspectDshRecovery(unknown.options,{...unknown.input,diagnostics:true}).reason,'native-history-binding-mismatch');
+  const newer=dshFixture(t,{nativeVersion:'0.2.3-alpha.2',pending:false});
+  assert.equal(inspectDshRecovery(newer.options,{...newer.input,diagnostics:true}).outcome,'completed');
+  for(const bad of ['0.2.1-rc.4','unknown']){
+    const rejected=dshFixture(t,{nativeVersion:bad});
+    assert.equal(inspectDshRecovery(rejected.options,{...rejected.input,diagnostics:true}).reason,'native-history-binding-mismatch');
+  }
 });

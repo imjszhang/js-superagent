@@ -8,8 +8,12 @@ import { normalizeDriverReport } from '../runtime/reports.mjs';
 import { hostToolSettled, nativeJsonResult, recoveryInspection } from './native-recovery.mjs';
 import { codexSessionHome } from './codex-home.mjs';
 import { projectStateDirectory } from '../state-paths.mjs';
+import { isSemverAtLeast } from './version-utils.mjs';
 
-export const CODEX_HISTORY_VERSION = '0.166.0-alpha.5.1';
+export const MIN_CODEX_HISTORY_VERSION = '0.166.0-alpha.5.1';
+export const CODEX_HISTORY_VERSION = MIN_CODEX_HISTORY_VERSION;
+export const parseCodexCliVersion = stdout => /^codex-cli\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(String(stdout ?? '').trim())?.[1] ?? null;
+export const isSupportedCodexHistoryVersion = version => isSemverAtLeast(version, MIN_CODEX_HISTORY_VERSION);
 export const codexRecoverySignature = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const ID = /^[A-Za-z\d._:-]{1,160}$/;
 function jsonFile(path) { if (statSync(path).size > 1024 * 1024) throw new Error('Native recovery record exceeds limit'); return JSON.parse(readFileSync(path, 'utf8')); }
@@ -17,7 +21,7 @@ function jsonFile(path) { if (statSync(path).size > 1024 * 1024) throw new Error
 /** Interpret only the pinned public thread/read shape. Unknown or unfinished tools fail closed. */
 export function inspectCodexHistory(thread, record, inputs = [], options = {}) {
   const reject = reason => recoveryInspection({ ...options, session: record.session, runId: record.runId }, reason);
-  if (thread?.id !== record.session.id || thread.cliVersion !== CODEX_HISTORY_VERSION || resolve(thread.cwd ?? '') !== record.cwd ||
+  if (thread?.id !== record.session.id || !isSupportedCodexHistoryVersion(thread?.cliVersion) || resolve(thread.cwd ?? '') !== record.cwd ||
       !['notLoaded','idle','systemError'].includes(thread.status?.type) || !Array.isArray(thread.turns)) return reject('native-history-binding-or-active');
   const turn = thread.turns.at(-1);
   if (!turn || turn.id !== record.turnId || (turn.itemsView && turn.itemsView !== 'full') || !Array.isArray(turn.items) ||
@@ -83,7 +87,7 @@ export async function inspectCodexRecovery({ executable, signature, ...input }) 
   const sessionHome=codexSessionHome({sourceRoot:realpathSync(input.sourceProjectRoot),sessionId:input.session.id,env});
   if(sessionHome)env.CODEX_HOME=sessionHome.path;
   const {stdout}=await promisify(execFile)(executable,['--version'],{env,signal:input.signal,timeout:5000,maxBuffer:8192});
-  if(stdout.trim()!==`codex-cli ${CODEX_HISTORY_VERSION}`)return reject('native-version-unsupported');
+  if(!isSupportedCodexHistoryVersion(parseCodexCliVersion(stdout)))return reject('native-version-unsupported');
   const policy=await prepareCodexIsolation({executable,cwd,env,signal:input.signal,extraArgs:['-c','approval_policy="never"','-c','sandbox_mode="read-only"']});
   const result=await readCodexIsolationConfig({executable,cwd,env,args:policy.args,policy,signal:input.signal,threadId:input.session.id});
   return inspectCodexHistory(result?.thread,record,input.inputs,input);

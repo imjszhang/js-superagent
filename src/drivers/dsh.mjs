@@ -14,7 +14,7 @@ import { dshDigest, readDshHistory, inspectDshInputReceipts, inspectDshRecovery 
 import { loadDshProjectRules } from './dsh-project-rules.mjs';
 import { workerPolicyGuidance, workerPolicyObservation } from '../runtime/worker-policy.mjs';
 import { createDshExecutionObserver } from './dsh-observation.mjs';
-import { DSH_VERSIONS, isSupportedDshVersion, supportsDshNativeHandoff } from './dsh-versions.mjs';
+import { MIN_DSH_VERSION, DSH_VERSIONS, isSupportedDshVersion, supportsDshNativeHandoff, blocksDshTeamAndOfficeTools } from './dsh-versions.mjs';
 import { ensureProjectStateDirectory } from '../state-paths.mjs';
 import { parseDshReport as report } from './dsh-report.mjs';
 export { parseDshReport } from './dsh-report.mjs';
@@ -75,7 +75,7 @@ export async function probeDsh(value, { signal, timeoutMs = 10000 } = {}) {
   try { result = await exec(executable, ['--version'], { env: environment(), encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8192, signal }); }
   catch { throw new Error(signal?.aborted ? 'DSH execution cancelled during version probe' : 'DSH executable/version probe failed'); }
   const version = result.stdout.trim();
-  if (!isSupportedDshVersion(version)) throw new Error(`Unsupported DSH version; expected ${DSH_VERSIONS.join(' or ')}`);
+  if (!isSupportedDshVersion(version)) throw new Error(`Unsupported DSH version ${version}; expected >= ${MIN_DSH_VERSION}`);
   return { executable, version, protocol: `dsh-sdk-${version}`, modelVerified: false };
 }
 function directory(path) {
@@ -107,12 +107,12 @@ function profile(home, options, cwd, role, nativeVersion) {
   disabled.push('tool-working-directory');
   // Keep 0.2.1-rc.5's persisted profile byte-for-byte stable. New native app tools
   // must not introduce a second scheduler, goal loop or user-question channel.
-  if (['0.2.2-alpha.2', '0.2.2-rc.5'].includes(nativeVersion)) disabled.push('schedule', 'tool-schedule', 'tool-ask-user', 'present',
+  if (supportsDshNativeHandoff(nativeVersion)) disabled.push('schedule', 'tool-schedule', 'tool-ask-user', 'present',
     'connection', 'file-upload', 'workspace', 'file-reference-local', 'deliverable-file-references', 'tool-goal');
   // rc.5 adds native team/Office tools to the shared bundles. They cannot create
   // a second task authority or bypass the host-only material and workspace tools.
   // Append only for this version: saved profiles for earlier sessions stay exact.
-  if (nativeVersion === '0.2.2-rc.5') disabled.push('agent-team', 'tool-agent-team', 'office-kit', 'tool-office');
+  if (blocksDshTeamAndOfficeTools(nativeVersion)) disabled.push('agent-team', 'tool-agent-team', 'office-kit', 'tool-office');
   if (options.permission === 'read-only') disabled.push('tool-bash', 'tool-pwsh', 'tool-jobs');
   if (role === 'coordinator') disabled.push('tool-fs', 'tool-fs-search', 'tool-todo');
   if (options.materialAccess === 'host-only') disabled.push('tool-fs', 'tool-fs-search');

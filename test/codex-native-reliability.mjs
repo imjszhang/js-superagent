@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createCodexAppServerDriver } from '../src/drivers/codex-app-server.mjs';
-import { CODEX_HISTORY_VERSION } from '../src/drivers/codex-history.mjs';
+import { isSupportedCodexHistoryVersion, parseCodexCliVersion } from '../src/drivers/codex-history.mjs';
 
 const executable = process.env.CODEX_EXECUTABLE ?? 'codex';
-assert.equal(execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim(), `codex-cli ${CODEX_HISTORY_VERSION}`);
+const nativeVersion = parseCodexCliVersion(execFileSync(executable, ['--version'], { encoding: 'utf8' }));
+assert.ok(isSupportedCodexHistoryVersion(nativeVersion), `Unsupported codex-cli version: ${nativeVersion}`);
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'js-codex-reliability-'))), workspace = join(root, 'workspace'), nativeHome = join(root, 'native-home');
 mkdirSync(workspace); mkdirSync(nativeHome);
 let phase = 'work', workCalls = 0, calls = 0, session, driver, steering, cancelController;
@@ -85,7 +86,7 @@ try {
   const resumed = await driver.run({ ...input('native-resume'), session });
   assert.equal(resumed.summary, 'same native session resumed'); assert.deepEqual(session, interruptedSession);
   assert.deepEqual(failures, []); assert.ok(registered.every(pid => !alive(pid)));
-  process.stdout.write(JSON.stringify({ status: 'passed', nativeVersion: CODEX_HISTORY_VERSION, provider: 'loopback-fixture', scenarios: ['completed-history', 'client-input-reconciliation', 'unknown-input-rejected', 'interrupted-history', 'same-session-resume'], providerCalls: calls }) + '\n');
+  process.stdout.write(JSON.stringify({ status: 'passed', nativeVersion, provider: 'loopback-fixture', scenarios: ['completed-history', 'client-input-reconciliation', 'unknown-input-rejected', 'interrupted-history', 'same-session-resume'], providerCalls: calls }) + '\n');
 } catch (error) {
   process.stderr.write(JSON.stringify({ phase, providerCalls: calls, failure: String(error), providerErrors: failures.map(String) }) + '\n');
   throw error;

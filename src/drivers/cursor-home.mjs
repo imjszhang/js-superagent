@@ -3,6 +3,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { projectStateDirectory } from '../state-paths.mjs';
+import { isCalverAtLeast } from './version-utils.mjs';
+import { isSupportedCursorVersion } from './cursor-versions.mjs';
 
 const CHAT = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const HOME_ID = /^js-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -55,7 +57,7 @@ export function cursorSessionHome({ sourceRoot, namespace, sessionId, workspace,
   if (sessionId && !existing) throw new Error('Cursor session binding is missing; explicit replacement is required');
   if (existing && existing.workspace !== cwd) throw new Error('Cursor session belongs to another workspace; explicitly replace the session');
   if (existing && existing.auth !== auth) throw new Error('Cursor session was created with another login; explicitly replace the session');
-  if (existing && existing.nativeVersion !== nativeVersion) throw new Error(`Cursor session configuration changed: native version ${existing.nativeVersion} → ${nativeVersion}; explicitly replace the session`);
+  if (existing && (!isSupportedCursorVersion(existing.nativeVersion) || !isSupportedCursorVersion(nativeVersion) || !isCalverAtLeast(nativeVersion, existing.nativeVersion))) throw new Error(`Cursor session configuration changed: native version ${existing.nativeVersion} → ${nativeVersion}; explicitly replace the session`);
   const homeId = existing?.homeId ?? `js-${randomUUID()}`;
   const path = directory(join(homes, homeId));
   if (auth === 'keychain') linkKeychain(path, accountHome);

@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createCursorAgentDriver, CURSOR_DEFAULT_MODEL, executeCursorTurn, validateCursorOptions } from '../src/drivers/cursor-agent.mjs';
+import { createCursorAgentDriver, CURSOR_DEFAULT_MODEL, executeCursorTurn, probeCursor, validateCursorOptions } from '../src/drivers/cursor-agent.mjs';
 import { cursorChatPath } from '../src/drivers/cursor-home.mjs';
 import { createHarnessRegistry } from '../src/harness/registry.mjs';
 
@@ -234,4 +234,22 @@ test('Cursor freezes the timely result and refuses late assistant replacement or
       mode === 'late-replacement' ? /assistant output after its result/ : /duplicate result event/);
     assert.ok(f.pids.every(pid => !alive(pid)), 'A refused late event must still finish owned cleanup');
   }
+});
+
+test('Cursor accepts forward-compatible CalVer upgrades and rejects downgrades or below-minimum builds', async t => {
+  const f = fixture(t);
+  const first = await executeCursorTurn(f.options, f.input);
+  const session = f.sessions[0];
+  const newerDir = join(f.root, 'bin-newer'); mkdirSync(newerDir);
+  const newerExe = fakeCursor(newerDir, 'ok', '2026.12.12-abcdef0');
+  assert.equal((await probeCursor({ executable: newerExe })).version, '2026.12.12-abcdef0');
+  const resumed = await executeCursorTurn({ ...f.options, executable: newerExe }, { ...f.input, runId: randomUUID(), session });
+  assert.equal(resumed.sessionId, first.sessionId);
+  const olderDir = join(f.root, 'bin-older'); mkdirSync(olderDir);
+  const olderExe = fakeCursor(olderDir, 'ok', '2026.11.04-deadbee');
+  await assert.rejects(probeCursor({ executable: olderExe }), /Unsupported Cursor CLI version/);
+  const newerSessionRun = await executeCursorTurn({ ...f.options, executable: newerExe }, { ...f.input, runId: randomUUID() });
+  const newerSession = f.sessions.at(-1);
+  assert.equal(newerSession.id, newerSessionRun.sessionId);
+  await assert.rejects(executeCursorTurn(f.options, { ...f.input, runId: randomUUID(), session: newerSession }), /native version/);
 });

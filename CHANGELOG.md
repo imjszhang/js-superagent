@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0-alpha.5 — 2026-12-12
+
+- Replace exact native CLI version locks with forward-compatible minimum-version checks across Codex, Cursor, and DSH adapters while keeping all fail-closed protocol, structural, and session-binding guarantees intact:
+  - Codex (`codex-history.mjs`): accept `codex-cli >= 0.166.0-alpha.5.1` for both the active CLI and `thread.cliVersion` in `thread/read`, enabling `retry` and recovery across Codex CLI upgrades (e.g. `0.173.0` sessions inspected on `0.177.3`).
+  - Cursor (`cursor-versions.mjs`, `cursor-home.mjs`): accept CalVer CLI releases `>= 2026.11.05-86047df` and allow forward-compatible session resumption while still rejecting downgrades and unsupported builds.
+  - DSH (`dsh-versions.mjs`, `dsh.mjs`): accept SemVer releases `>= 0.2.1-rc.5` (with native handoff `>= 0.2.2-alpha.2` and team/Office tool blocking `>= 0.2.2-rc.5`), while retaining immutable per-session `cordis.patch.yml` profile version bindings.
+
 ## 0.18.0-alpha.4 — 2026-12-08
 
 - Add optional boolean `holdSlot` on trusted managed command profiles (`kind: 'command'`) so `wait()` keeps the parent scheduling slot held while waiting on that command (and while any non-preview `holdSlot: true` command remains active in the same manager). Strictly serializes isolated `worktree`/`copy` executions when `maxWorkers` is `1` without acting as a cross-worker mutex when `maxWorkers > 1`.
