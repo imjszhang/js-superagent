@@ -9,6 +9,17 @@ const repository = 'imjszhang/js-superagent';
 const registry = 'https://registry.npmjs.org/';
 const defaultRoot = fileURLToPath(new URL('../', import.meta.url));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
+
+function assertOidcEnv(env) {
+  if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== 'refs/heads/main') {
+    throw new Error('Release must run from imjszhang/js-superagent main');
+  }
+  if (env.GITHUB_ACTIONS !== 'true' || !env.ACTIONS_ID_TOKEN_REQUEST_URL || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    throw new Error('Publishing requires GitHub Actions OIDC');
+  }
+  if (env.NODE_AUTH_TOKEN || env.NPM_TOKEN) throw new Error('Publishing must use OIDC without npm token environment variables');
+}
 
 export function verifyRelease({ root = defaultRoot, env = process.env, execFile = execFileSync } = {}) {
   if (env.GITHUB_REPOSITORY !== repository || env.GITHUB_REF !== 'refs/heads/main') {
@@ -64,10 +75,7 @@ export async function publishRelease({
   root = defaultRoot, env = process.env, execFile = execFileSync,
   fetch = globalThis.fetch, spawn = spawnSync, sleep = delay, attempts = 30, intervalMs = 10_000,
 } = {}) {
-  if (env.GITHUB_ACTIONS !== 'true' || !env.ACTIONS_ID_TOKEN_REQUEST_URL || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
-    throw new Error('Publishing requires GitHub Actions OIDC');
-  }
-  if (env.NODE_AUTH_TOKEN || env.NPM_TOKEN) throw new Error('Publishing must use OIDC without npm token environment variables');
+  assertOidcEnv(env);
   const release = verifyRelease({ root, env, execFile });
   const versionURL = new URL(`${encodeURIComponent(release.name)}/${encodeURIComponent(release.version)}`, registry);
   const readVersion = () => {
@@ -117,6 +125,52 @@ export async function publishRelease({
   throw new Error(`Publication attempted once; verification remains incomplete (${observation}). Check the registry before any retry; do not republish blindly.`);
 }
 
+export async function promoteLatest({
+  root = defaultRoot, env = process.env, fetch = globalThis.fetch, spawn = spawnSync, sleep = delay, attempts = 30, intervalMs = 10_000,
+} = {}) {
+  assertOidcEnv(env);
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  if (pkg.name !== 'js-superagent') throw new Error('Unexpected package name');
+  const version = env.EXPECTED_VERSION;
+  if (typeof version !== 'string' || !VERSION_RE.test(version)) throw new Error('Expected version is invalid');
+  const versionURL = new URL(`${encodeURIComponent(pkg.name)}/${encodeURIComponent(version)}`, registry);
+  versionURL.searchParams.set('verification', `${Date.now()}`);
+  const metadata = await registryJSON(versionURL.href, fetch);
+  if (!metadata || metadata.name !== pkg.name || metadata.version !== version) {
+    throw new Error(`Cannot promote latest: ${pkg.name}@${version} is not published on npm`);
+  }
+  const readTags = () => {
+    const tagsURL = new URL(`-/package/${encodeURIComponent(pkg.name)}/dist-tags`, registry);
+    tagsURL.searchParams.set('verification', `${Date.now()}`);
+    return registryJSON(tagsURL.href, fetch);
+  };
+  const currentTags = await readTags();
+  if (currentTags?.latest === version) {
+    return { status: 'already-latest', version, tag: 'latest' };
+  }
+  let command;
+  try {
+    command = spawn('npm', ['dist-tag', 'add', `${pkg.name}@${version}`, 'latest', '--registry', registry],
+      { cwd: root, env, stdio: 'inherit', timeout: 120_000 });
+  } catch {
+    command = { status: null };
+  }
+  let observation = `npm dist-tag exited ${command?.status ?? 'without a confirmed status'}`;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt) await sleep(intervalMs);
+    try {
+      const tags = await readTags();
+      if (tags?.latest === version) {
+        return { status: 'promoted', version, tag: 'latest' };
+      }
+      observation = `latest dist-tag still points to ${tags?.latest ?? 'unknown'}`;
+    } catch (error) {
+      observation = error.message;
+    }
+  }
+  throw new Error(`dist-tag promotion attempted once; verification remains incomplete (${observation}). Check npm dist-tags and ensure "Allow npm dist-tag" is enabled in the package's Trusted Publisher settings on npmjs.com.`);
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const command = process.argv[2];
@@ -128,8 +182,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.log(JSON.stringify(result));
     } else if (command === 'publish') {
       console.log(JSON.stringify(await publishRelease()));
+    } else if (command === 'promote-latest') {
+      console.log(JSON.stringify(await promoteLatest()));
     } else {
-      throw new Error('Usage: node scripts/trusted-publish.mjs verify|publish');
+      throw new Error('Usage: node scripts/trusted-publish.mjs verify|publish|promote-latest');
     }
   } catch (error) {
     console.error(error.message);

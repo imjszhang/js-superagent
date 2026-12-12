@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { verifyRelease, publishRelease } from '../scripts/trusted-publish.mjs';
+import { verifyRelease, publishRelease, promoteLatest } from '../scripts/trusted-publish.mjs';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trusted-publish-'));
@@ -158,5 +158,72 @@ test('publication verification rejects unexpected bytes immediately', async t =>
   const f = fixture(t);
   let mutations = 0;
   await assert.rejects(publishRelease({ ...publishOptions(f), fetch: fetchSequence([response(404), response(200, { ...f.published, dist: { integrity: 'sha512-wrong' } })]), spawn: () => { mutations++; return { status: 0 }; } }), /differs/);
+  assert.equal(mutations, 1);
+});
+
+for (const [name, change, pattern] of [
+  ['local execution', env => { env.GITHUB_ACTIONS = 'false'; }, /OIDC/],
+  ['missing OIDC', env => { delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN; }, /OIDC/],
+  ['NODE_AUTH_TOKEN', env => { env.NODE_AUTH_TOKEN = 'traditional-token'; }, /OIDC/],
+  ['NPM_TOKEN', env => { env.NPM_TOKEN = 'traditional-token'; }, /OIDC/],
+  ['another repository', env => { env.GITHUB_REPOSITORY = 'other/js-superagent'; }, /must run/],
+  ['a non-main ref', env => { env.GITHUB_REF = 'refs/heads/feature'; }, /must run/],
+]) {
+  test(`promoteLatest refuses ${name} before registry access`, async t => {
+    const f = fixture(t);
+    change(f.env);
+    await assert.rejects(promoteLatest({ ...publishOptions(f), fetch: () => assert.fail('Registry must not be called'), spawn: () => assert.fail('Must not promote') }), pattern);
+  });
+}
+
+test('promoteLatest rejects unpublished versions and invalid version strings without mutating', async t => {
+  const f = fixture(t);
+  await assert.rejects(promoteLatest({ ...publishOptions(f), fetch: fetchSequence([response(404)]), spawn: () => assert.fail('Must not promote unpublished version') }), /not published on npm/);
+  await assert.rejects(promoteLatest({ ...publishOptions(f), env: { ...f.env, EXPECTED_VERSION: 'bad-version' }, fetch: () => assert.fail('Registry must not be called'), spawn: () => assert.fail('Must not promote invalid version') }), /invalid/);
+});
+
+test('promoteLatest is idempotent when latest already points to the target version', async t => {
+  const f = fixture(t), calls = [];
+  const result = await promoteLatest({
+    ...publishOptions(f),
+    fetch: fetchSequence([response(200, f.published), response(200, { latest: f.pkg.version, alpha: f.pkg.version })], calls),
+    spawn: () => assert.fail('Must not call npm dist-tag when already latest'),
+  });
+  assert.deepEqual(result, { status: 'already-latest', version: f.pkg.version, tag: 'latest' });
+  assert.equal(calls.length, 2);
+});
+
+test('promoteLatest executes npm dist-tag add once via OIDC and waits until latest matches', async t => {
+  const f = fixture(t), mutations = [], reads = [];
+  const result = await promoteLatest({
+    ...publishOptions(f), attempts: 3,
+    fetch: fetchSequence([
+      response(200, f.published),
+      response(200, { latest: '1.2.3-alpha.0', alpha: f.pkg.version }),
+      response(200, { latest: '1.2.3-alpha.0', alpha: f.pkg.version }),
+      response(200, { latest: f.pkg.version, alpha: f.pkg.version }),
+    ], reads),
+    spawn: (...args) => { mutations.push(args); return { status: 0 }; },
+  });
+  assert.deepEqual(result, { status: 'promoted', version: f.pkg.version, tag: 'latest' });
+  assert.equal(mutations.length, 1);
+  assert.deepEqual(mutations[0].slice(0, 2), ['npm', ['dist-tag', 'add', `${f.pkg.name}@${f.pkg.version}`, 'latest', '--registry', 'https://registry.npmjs.org/']]);
+  assert.equal(mutations[0][2].env, f.env);
+  assert.equal(reads[0].options.cache, 'no-store');
+});
+
+test('promoteLatest fails clearly without retrying mutation if latest never updates', async t => {
+  const f = fixture(t);
+  let mutations = 0;
+  await assert.rejects(promoteLatest({
+    ...publishOptions(f),
+    fetch: fetchSequence([
+      response(200, f.published),
+      response(200, { latest: '1.2.3-alpha.0' }),
+      response(200, { latest: '1.2.3-alpha.0' }),
+      response(200, { latest: '1.2.3-alpha.0' }),
+    ]),
+    spawn: () => { mutations++; return { status: 1 }; },
+  }), /Allow npm dist-tag/);
   assert.equal(mutations, 1);
 });
