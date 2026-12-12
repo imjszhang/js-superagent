@@ -123,7 +123,8 @@ function proxyEnvironment(source) {
 }
 function makePlist(plan) {
   const strings = values => values.map(value => `      <string>${xml(value)}</string>`).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n  <dict>\n    <key>Label</key><string>${xml(plan.label)}</string>\n    <key>ProgramArguments</key>\n    <array>\n${strings([plan.nodeExecutable, plan.modulePath, 'run', plan.projectRoot])}\n    </array>\n    <key>WorkingDirectory</key><string>${xml(plan.projectRoot)}</string>\n    <key>EnvironmentVariables</key><dict>\n${Object.entries(plan.environment).map(([key, value]) => `      <key>${xml(key)}</key><string>${xml(value)}</string>`).join('\n')}\n    </dict>\n    <key>RunAtLoad</key><true/>\n    <key>KeepAlive</key>${plan.restartPolicy === 'on-failure' ? '<dict><key>SuccessfulExit</key><false/></dict>' : '<true/>'}\n    <key>AbandonProcessGroup</key><false/>\n    <key>ThrottleInterval</key><integer>10</integer>\n    <key>ExitTimeOut</key><integer>35</integer>\n    <key>ProcessType</key><string>Background</string>\n  </dict>\n</plist>\n`;
+  const processTypeEntry = plan.processType === 'standard' ? '' : '    <key>ProcessType</key><string>Background</string>\n';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n  <dict>\n    <key>Label</key><string>${xml(plan.label)}</string>\n    <key>ProgramArguments</key>\n    <array>\n${strings([plan.nodeExecutable, plan.modulePath, 'run', plan.projectRoot])}\n    </array>\n    <key>WorkingDirectory</key><string>${xml(plan.projectRoot)}</string>\n    <key>EnvironmentVariables</key><dict>\n${Object.entries(plan.environment).map(([key, value]) => `      <key>${xml(key)}</key><string>${xml(value)}</string>`).join('\n')}\n    </dict>\n    <key>RunAtLoad</key><true/>\n    <key>KeepAlive</key>${plan.restartPolicy === 'on-failure' ? '<dict><key>SuccessfulExit</key><false/></dict>' : '<true/>'}\n    <key>AbandonProcessGroup</key><false/>\n    <key>ThrottleInterval</key><integer>10</integer>\n    <key>ExitTimeOut</key><integer>35</integer>\n${processTypeEntry}  </dict>\n</plist>\n`;
 }
 function defaultLaunchctl(args) {
   return execFileSync('/bin/launchctl', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, maxBuffer: 1024 * 1024 });
@@ -366,7 +367,7 @@ export function createServiceManager(options = {}, dependencies = {}) {
     const requiredEnvironment = launch.credentialEnvNames;
     const environmentFile = options.environmentFile ?? persisted?.environmentFile;
     if (environmentFile !== undefined) checkedPath(environmentFile);
-    const result = { schemaVersion: 2, restartPolicy: 'on-failure', ...(webhookEndpoint ? { webhookEndpoint } : {}), projectId: config.projectId, projectRoot, homeDirectory, label, mode, nodeExecutable, cliPath, modulePath: MODULE_PATH, executionDriver, executorExecutable, requiredEnvironment, ghExecutable, environment, logMaxBytes, plistPath,
+    const result = { schemaVersion: 2, restartPolicy: 'on-failure', processType: 'standard', ...(webhookEndpoint ? { webhookEndpoint } : {}), projectId: config.projectId, projectRoot, homeDirectory, label, mode, nodeExecutable, cliPath, modulePath: MODULE_PATH, executionDriver, executorExecutable, requiredEnvironment, ghExecutable, environment, logMaxBytes, plistPath,
       ...(environmentFile === undefined ? {} : { environmentFile }) };
     if (environmentFile !== undefined) serviceEnvironment(result);
     return { ...result, plistHash: sha(makePlist(result)) };
@@ -434,11 +435,11 @@ export function createServiceManager(options = {}, dependencies = {}) {
       if (existing.restartPolicy !== 'on-failure' && (existing.modulePath !== next.modulePath || existing.cliPath !== next.cliPath)) throw new Error('Legacy restart policy belongs to a different installed package; stop, uninstall and reinstall from the intended new package before upgrading it');
       if (options.mode !== undefined && options.mode !== existing.mode || options.logMaxBytes !== undefined && options.logMaxBytes !== existing.logMaxBytes || options.nodeExecutable !== undefined && next.nodeExecutable !== existing.nodeExecutable || options.cliPath !== undefined && next.cliPath !== existing.cliPath) throw new Error('Service is already installed with different options; uninstall it before changing installation settings');
       const endpointChanged = JSON.stringify(next.webhookEndpoint) !== JSON.stringify(existing.webhookEndpoint);
-      if (options.environmentFile !== undefined && options.environmentFile !== existing.environmentFile || existing.restartPolicy !== 'on-failure' || endpointChanged) {
+      if (options.environmentFile !== undefined && options.environmentFile !== existing.environmentFile || existing.restartPolicy !== 'on-failure' || existing.processType !== 'standard' || endpointChanged) {
         if (loaded().loaded) throw new Error('Stop the service before changing its installation settings');
         assertStoppedProcesses(directory, loaded(), dependencies);
         // Retain installed executables, proxy values and service identity.
-        const updated = { ...existing, restartPolicy: 'on-failure', ...(options.environmentFile === undefined ? {} : { environmentFile: options.environmentFile }), ...(next.webhookEndpoint ? { webhookEndpoint: next.webhookEndpoint } : {}) };
+        const updated = { ...existing, restartPolicy: 'on-failure', processType: 'standard', ...(options.environmentFile === undefined ? {} : { environmentFile: options.environmentFile }), ...(next.webhookEndpoint ? { webhookEndpoint: next.webhookEndpoint } : {}) };
         serviceEnvironment(updated);
         if (updated.webhookEndpoint) updated.webhookEndpoint = reserveEndpoint(updated.webhookEndpoint);
         updated.plistHash = sha(makePlist(updated));

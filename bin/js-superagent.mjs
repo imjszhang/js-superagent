@@ -113,6 +113,7 @@ const help = `js-superagent --project <directory> <command>
   config                 Read persisted project configuration
   config set             Update configuration while project execution is idle
   workspace <id>         Inspect the ticket workspace and changed file paths
+  workspaces prune [--dry-run]  Release clean terminal Git worktrees and orphan preparing records
   github sync            Pull configured Issues/comments and deliver queued replies (no model call)
   github status          Inspect GitHub tracking, object failures and pending replies
   github link <id> <pr>   Link a PR and its current head to a local ticket
@@ -148,7 +149,8 @@ Execution options (init/config set persist; run/serve/github listen override one
 Workspace options (init/config set):
   --workspace <mode>     in-place (compatible default), auto, worktree, or copy
   --base-ref <ref>       Base Git revision for newly created worktrees
-  --exclude <path>       Exclude a relative copy path (repeatable; no globs)
+  --exclude <path>       Exclude a relative path in copy and worktree modes (repeatable; no globs)
+  --git-timeout-ms <ms>  Git worktree operation timeout in milliseconds (1000..600000; default: 180000)
 GitHub options (init/config set):
   --github-repo <owner/repo>  GitHub.com repository to listen to
   --github-actor <login>     Allowed human sender (repeatable; required)
@@ -281,7 +283,7 @@ try {
       driver: { type: 'string' }, 'codex-path': { type: 'string' },
       model: { type: 'string' }, 'timeout-ms': { type: 'string' },
       'kill-grace-ms': { type: 'string' }, workspace: { type: 'string' },
-      'base-ref': { type: 'string' }, exclude: { type: 'string', multiple: true },
+      'base-ref': { type: 'string' }, exclude: { type: 'string', multiple: true }, 'git-timeout-ms': { type: 'string' }, 'dry-run': { type: 'boolean' },
       'github-repo': { type: 'string' }, 'github-actor': { type: 'string', multiple: true },
       'github-issue': { type: 'string', multiple: true }, 'github-command': { type: 'string' },
       'github-agent-login': { type: 'string' }, 'github-account-disable': { type: 'boolean' },
@@ -332,12 +334,13 @@ try {
     const harnessAction = command === 'harness' && (args[0] === 'list' && args.length === 1 || args[0] === 'doctor' && args.length === 2);
     const machineAction = command === 'machine' && (args.length === 1 && args[0] === 'status' || args.length === 2 && args[0] === 'limits' && ['set', 'clear'].includes(args[1]));
     const projectsAction = command === 'projects' && args.length === 1 && args[0] === 'list';
+    const workspacesAction = command === 'workspaces' && args.length === 1 && args[0] === 'prune';
     const projectAction = command === 'project' && args.length === 1 && ['inspect', 'reinitialize', 'relocate', 'migrate-state'].includes(args[0]);
     const maintenanceAction = projectAction && args[0] !== 'inspect';
     const feishuAction=command==='feishu'&&args.length===2&&args[0]==='binding'&&['status','release'].includes(args[1]);
     const feishuRelease=feishuAction&&args[1]==='release';
     const bindingRelease = githubAction && args[0] === 'binding' && args[1] === 'release';
-    if (!feishuAction && !materialAction && !diagnosticAction && !setupAction && !controlAction && !machineAction && !projectsAction && !projectAction && !reviewAction && !nativePreviewAction && !configSet && !configShow && !githubAction && !serviceAction && !coordinatorAction && !coordinationAction && !deliveryAction && !traceAction && !sessionAction && !incidentAction && !jobAction && !adoptionAction && !harnessAction && (!(command in arity) || args.length !== arity[command])) throw new Error('Invalid command or arguments. Use --help; quote task text.');
+    if (!feishuAction && !materialAction && !diagnosticAction && !setupAction && !controlAction && !machineAction && !projectsAction && !workspacesAction && !projectAction && !reviewAction && !nativePreviewAction && !configSet && !configShow && !githubAction && !serviceAction && !coordinatorAction && !coordinationAction && !deliveryAction && !traceAction && !sessionAction && !incidentAction && !jobAction && !adoptionAction && !harnessAction && (!(command in arity) || args.length !== arity[command])) throw new Error('Invalid command or arguments. Use --help; quote task text.');
     if (values.plan !== undefined || values.apply !== undefined) {
       if (!(maintenanceAction || bindingRelease || feishuRelease) || Boolean(values.plan) === Boolean(values.apply)) throw new Error('Use exactly one of --plan or --apply with project maintenance or github binding release.');
     } else if (maintenanceAction || bindingRelease || feishuRelease) throw new Error('Choose --plan to inspect or --apply to perform this operation.');
@@ -368,7 +371,8 @@ try {
     if (!execution && !configuring && command !== 'doctor' && executionKeys.some(key => values[key] !== undefined)) {
       throw new Error('Execution options require init, config set, run/serve, github listen, or doctor --driver codex-app-server.');
     }
-    if (!configuring && ['workspace', 'base-ref', 'exclude'].some(key => values[key] !== undefined)) throw new Error('Workspace options require init or config set.');
+    if (values['dry-run'] !== undefined && !workspacesAction) throw new Error('--dry-run requires workspaces prune.');
+    if (!configuring && ['workspace', 'base-ref', 'exclude', 'git-timeout-ms'].some(key => values[key] !== undefined)) throw new Error('Workspace options require init or config set.');
     const ciKeys = ['github-check-app', 'github-status-context', 'github-status-actor'];
     const appKeys = ['github-app-id', 'github-installation-id', 'github-private-key-env', 'github-private-key-path', 'github-app-pr-comments', 'github-app-pr-reviews'];
     const webhookKeys = ['webhook-secret-env', 'webhook-secret-path', 'webhook-host', 'webhook-port', 'webhook-path', 'webhook-max-bytes'];
@@ -404,6 +408,7 @@ try {
       ...(values.workspace === undefined ? {} : { mode: values.workspace }),
       ...(values['base-ref'] === undefined ? {} : { baseRef: values['base-ref'] }),
       ...(values.exclude === undefined ? {} : { exclude: values.exclude }),
+      ...(values['git-timeout-ms'] === undefined ? {} : { gitTimeoutMs: numeric('git-timeout-ms') }),
     };
     const ciPatch = {
       ...(values['github-check-app'] === undefined ? {} : { checkApps: values['github-check-app'] }),
@@ -584,6 +589,7 @@ try {
         case 'feishu': result=args[1]==='status'?runtime.feishuBindingStatus():runtime.releaseFeishuBinding({appId:values['app-id'],apply:values.apply===true});break;
         case 'config': result = runtime.configureV2(patch); break;
         case 'workspace': result = runtime.inspectWorkspace(args[0]); break;
+        case 'workspaces': result = runtime.pruneWorkspaces({ dryRun: values['dry-run'] === true }); break;
         case 'github':
           if (args[0] === 'binding') result = args[1] === 'status' ? runtime.githubBindingStatus() : runtime.releaseGitHubBinding({ apply: values.apply === true, ...(values.repository ? { repository: values.repository } : {}) });
           else if (args[0] === 'bot-review') result = args[1] === 'status' ? runtime.botReviewStatus() : args[1] === 'set' ? runtime.setBotReviewBudget(Number(args[2]),args[3],JSON.parse(readFileSync(resolve(args[4]),'utf8'))) : runtime.associateBotReviewRun(Number(args[2]),args[3],JSON.parse(readFileSync(resolve(args[4]),'utf8')));

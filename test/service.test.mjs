@@ -79,6 +79,7 @@ test('install escapes XML, pins absolute executables, remains disabled until sta
   assert.match(plist, /project &amp; &quot;quoted&quot;/);
   assert.match(plist, /<key>KeepAlive<\/key><dict><key>SuccessfulExit<\/key><false\/><\/dict>/);
   assert.match(plist, /<key>AbandonProcessGroup<\/key><false\/>/);
+  assert.equal(plist.includes('<string>Background</string>'), false);
   assert.ok(plist.includes(realpathSync(process.execPath)));
   const before = readFileSync(status.manifestPath, 'utf8');
   assert.deepEqual(f.manager.install(), status); assert.equal(readFileSync(status.manifestPath, 'utf8'), before);
@@ -410,4 +411,20 @@ test('concurrent machine registry initialization gets bounded retry without clea
   assert.equal(manager.status().startupState, 'retrying');
   assert.equal(manager.status().retryCount, 1);
   assert.equal(readFileSync(evidence, 'utf8'), 'preserve-creator-evidence');
+});
+test('legacy Background ProcessType service remains owned and upgrades in place when stopped', t => {
+  const f = fixture(t), installed = f.manager.install();
+  const manifest = JSON.parse(readFileSync(installed.manifestPath, 'utf8'));
+  assert.equal(manifest.processType, 'standard');
+  const legacyPlist = readFileSync(installed.plistPath, 'utf8').replace('  </dict>\n</plist>\n', '    <key>ProcessType</key><string>Background</string>\n  </dict>\n</plist>\n');
+  const legacyManifest = { ...manifest };
+  delete legacyManifest.processType;
+  legacyManifest.plistHash = createHash('sha256').update(legacyPlist).digest('hex');
+  writeFileSync(installed.plistPath, legacyPlist);
+  writeFileSync(installed.manifestPath, JSON.stringify(legacyManifest, null, 2) + '\n');
+  assert.equal(f.manager.status().installed, true);
+  assert.equal(f.manager.install().installed, true);
+  const upgraded = JSON.parse(readFileSync(installed.manifestPath, 'utf8'));
+  assert.equal(upgraded.processType, 'standard');
+  assert.equal(readFileSync(installed.plistPath, 'utf8').includes('<string>Background</string>'), false);
 });

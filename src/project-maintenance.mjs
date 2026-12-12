@@ -126,11 +126,11 @@ function workspaceRecords(root) {
   return readdirSync(directory).filter(name => name.endsWith('.json') && !name.endsWith('.baseline.json')).map(name => ({ file: join(directory, name), value: json(join(directory, name)) }));
 }
 function relocatedWorkspace(workspace, from, root) {
-  if (!workspace || workspace.projectRoot !== from && workspace.projectRoot !== root || !['copy', 'in-place', 'worktree'].includes(workspace.mode) || workspace.state !== 'ready') fail('PROJECT_WORKSPACE_INSPECTION', 'Unfinished or foreign workspace must be inspected before relocation');
+  if (!workspace || workspace.projectRoot !== from && workspace.projectRoot !== root || !['copy', 'in-place', 'worktree'].includes(workspace.mode) || !['ready', 'released'].includes(workspace.state)) fail('PROJECT_WORKSPACE_INSPECTION', 'Unfinished or foreign workspace must be inspected before relocation');
   const next = { ...workspace, projectRoot: root };
   for (const key of ['path', 'manifestPath', 'gitDir', 'commonDir']) if (next[key]) next[key] = relocatePath(next[key], from, root);
   if (!contained(next.mode === 'in-place' ? root : statePath(root), next.path)) fail('PROJECT_WORKSPACE_INSPECTION', 'Workspace is outside the relocated project');
-  if (workspace.mode === 'worktree') {
+  if (workspace.mode === 'worktree' && workspace.state === 'ready') {
     try {
       const output = execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', next.path, 'rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }).trim().split('\n');
       const top = realpathSync(output[0]), gitDir = realpathSync(resolve(next.path, output[1])), commonDir = realpathSync(resolve(next.path, output[2]));
@@ -151,7 +151,7 @@ function workspacePlan(root, from) {
     }).map(row => row.value.workspace?.path).filter(Boolean));
   });
   for (const row of workspaceRecords(root)) {
-    if (activePaths && row.value.state === 'ready' && !activePaths.has(row.value.path)) continue; // Ended workspace paths remain historical facts.
+    if (activePaths && ['ready', 'released'].includes(row.value.state) && !activePaths.has(row.value.path)) continue; // Ended workspace paths remain historical facts.
     try { updates.push({ file: row.file, previous: row.value, next: relocatedWorkspace(row.value, from, root) }); }
     catch (error) { blockers.push({ code: error.code ?? 'PROJECT_WORKSPACE_INSPECTION', resource: row.file, ...(error.details ?? {}) }); }
   }

@@ -495,11 +495,13 @@ export interface ConfigurationPatch { workspace?: WorkspaceMode | Partial<Worksp
 export interface ProjectConfig { schemaVersion: 2; projectId: string; concurrency: 1; workspace: WorkspaceConfig; execution?: ExecutionConfig; github?: GitHubConfig }
 export interface Workspace {
   mode: Exclude<WorkspaceMode, 'auto'>;
-  state: 'preparing' | 'ready';
+  state: 'preparing' | 'ready' | 'released';
   path: string;
   projectRoot: string;
   ticketId: string;
   createdAt: string;
+  releasedAt?: string;
+  releaseReason?: string;
   provisionId?:string;
   /** Legacy workspaces without this field are generation zero. */
   generation?:number;
@@ -511,7 +513,7 @@ export interface Workspace {
   fallbackReason?: string;
   [key: string]: unknown;
 }
-export interface WorkspaceReview { workspace: Workspace | null; changes: Array<{ path: string; status: string }>; [key: string]: unknown }
+export interface WorkspaceReview { workspace: Workspace | null; released?: boolean; changes: Array<{ path: string; status: string }>; [key: string]: unknown }
 export interface ProjectOptions extends ConfigurationPatch { projectRoot: string; harnessRegistry?:HarnessRegistry; githubChannel?: GitHubChannel; repositoryRequest?:(path:string,options?:Record<string,unknown>)=>Promise<unknown>; sources?:SourceAdapter[] }
 export declare class ProjectRuntime {
   constructor(options: ProjectOptions);
@@ -638,6 +640,7 @@ export declare class ProjectRuntime {
   configureV2(patch:ConfigurationPatch):ReturnType<ProjectRuntime['getConfigV2']>;
   getWorkspace(id: string): Workspace | null;
   inspectWorkspace(id: string): WorkspaceReview;
+  pruneWorkspaces(options?: { dryRun?: boolean; includePreparingOrphans?: boolean }): { dryRun: boolean; scanned: number; released: Array<Record<string, unknown>>; cleanedPreparing: Array<Record<string, unknown>>; skipped: Array<Record<string, unknown>> };
   getSession(id: string): DriverSession | null;
   getDomainTicket(id: string): DomainTicket;
   notifications(): Notification[];

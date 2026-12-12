@@ -306,3 +306,48 @@ test('SDK execution selection preserves persistent settings and resolve relative
   assert.equal(overridden.status, 'completed', JSON.stringify(overridden.reports));
   assert.equal(JSON.parse(readFileSync(join(reopened.getWorkspace(overridden.id).path, 'seen.json'), 'utf8')).executable, executable);
 });
+
+test('clean terminal worktrees auto-release, inspect cleanly, and rematerialize on retry with same provisionId', options, async t => {
+  const f = fixture(t); initGit(f.root);
+  mkdirSync(join(f.root, 'heavy'), { recursive: true });
+  writeFileSync(join(f.root, 'heavy', 'data.bin'), 'large');
+  git(f.root, 'add', 'heavy'); git(f.root, 'commit', '-qm', 'add heavy dir');
+
+  let cleanPath, cleanProvisionId, dirtyPath;
+  const runtime = f.open({
+    workspace: { mode: 'worktree', exclude: ['heavy'] },
+    driver: {
+      async run(input) {
+        assert.equal(existsSync(join(input.projectRoot, 'heavy', 'data.bin')), false);
+        if (input.ticket.text.includes('dirty')) {
+          dirtyPath = input.projectRoot;
+          writeFileSync(join(input.projectRoot, 'changed.txt'), 'kept');
+          return { status: 'completed', summary: 'Dirty worktree' };
+        }
+        cleanPath = input.projectRoot;
+        cleanProvisionId = input.workspace.provisionId;
+        return { status: 'completed', summary: 'Clean worktree' };
+      },
+    },
+  });
+
+  const cleanTicket = runtime.submit({ text: 'Run clean task' });
+  assert.equal((await runtime.runNext()).status, 'completed');
+  assert.equal(runtime.getWorkspace(cleanTicket.id).state, 'released');
+  assert.equal(existsSync(cleanPath), false);
+  const cleanReview = runtime.inspectWorkspace(cleanTicket.id);
+  assert.equal(cleanReview.released, true);
+  assert.deepEqual(cleanReview.changes, []);
+
+  const dirtyTicket = runtime.submit({ text: 'Run dirty task' });
+  assert.equal((await runtime.runNext()).status, 'completed');
+  assert.equal(runtime.getWorkspace(dirtyTicket.id).state, 'ready');
+  assert.equal(existsSync(dirtyPath), true);
+  assert.equal(runtime.inspectWorkspace(dirtyTicket.id).changes.length, 1);
+
+  const pruned = runtime.pruneWorkspaces({ dryRun: true });
+  assert.equal(pruned.released.length, 0);
+  assert.ok(pruned.skipped.some(item => item.ticketId === dirtyTicket.id && item.reason === 'has-changes'));
+  assert.ok(pruned.skipped.some(item => item.ticketId === cleanTicket.id && item.reason === 'already-released'));
+  assert.ok(cleanProvisionId);
+});

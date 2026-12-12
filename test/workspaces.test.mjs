@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { prepareWorkspace, validateWorkspace, inspectWorkspace } from '../src/workspaces.mjs';
+import { prepareWorkspace, prepareWorkspaceAsync, validateWorkspace, inspectWorkspace, releaseCleanWorktree, cleanupOrphanPreparingWorktree } from '../src/workspaces.mjs';
 
 function fixture(t) {
   const outer = mkdtempSync(join(tmpdir(), 'js-superagent-workspaces-'));
@@ -184,4 +184,119 @@ test('in-place remains compatible and explicitly reports lack of isolation', t =
   assert.equal(workspace.path, realpathSync(root));
   assert.equal(inspectWorkspace({ projectRoot: root, workspace }).isolation, false);
   assert.equal(existsSync(join(stateDir(root), 'workspaces')), false);
+});
+
+test('worktree mode honors workspace.exclude via per-worktree sparse checkout without affecting source or diff', async t => {
+  const { root } = fixture(t); repository(root);
+  mkdirSync(join(root, 'assets', 'heavy'), { recursive: true });
+  mkdirSync(join(root, 'cache'), { recursive: true });
+  writeFileSync(join(root, 'assets', 'heavy', 'blob.bin'), 'large-binary-fixture');
+  writeFileSync(join(root, 'cache', 'temp.dat'), 'cached-data');
+  git(root, 'add', 'assets', 'cache'); git(root, 'commit', '-m', 'add heavy assets');
+  const commit = git(root, 'rev-parse', 'HEAD');
+
+  const { workspace } = create(root, 'sparse-1', { mode: 'worktree', exclude: ['assets/heavy', 'cache'] });
+  assert.equal(workspace.mode, 'worktree');
+  assert.equal(workspace.baseCommit, commit);
+  assert.equal(existsSync(join(workspace.path, 'calc.py')), true);
+  assert.equal(existsSync(join(workspace.path, 'assets', 'heavy', 'blob.bin')), false);
+  assert.equal(existsSync(join(workspace.path, 'cache', 'temp.dat')), false);
+  // Source worktree keeps all files untouched.
+  assert.equal(existsSync(join(root, 'assets', 'heavy', 'blob.bin')), true);
+  assert.equal(existsSync(join(root, 'cache', 'temp.dat')), true);
+  assert.deepEqual(inspectWorkspace({ projectRoot: root, workspace }).changes, []);
+
+  // Edits to tracked files and new untracked files inside excluded directories are both audited.
+  writeFileSync(join(workspace.path, 'calc.py'), 'value = 2\n');
+  mkdirSync(join(workspace.path, 'cache'), { recursive: true });
+  writeFileSync(join(workspace.path, 'cache', 'new.txt'), 'worker-note');
+  assert.deepEqual(inspectWorkspace({ projectRoot: root, workspace }).changes, [
+    { path: 'cache/new.txt', status: 'added' },
+    { path: 'calc.py', status: 'modified' },
+  ]);
+
+  // Async variant produces the same sparse checkout without blocking timers.
+  let savedAsync;
+  const asyncWs = await prepareWorkspaceAsync({
+    projectRoot: root, ticketId: 'sparse-async', config: { mode: 'worktree', exclude: ['assets/heavy', 'cache'] },
+    persist(value) { savedAsync = structuredClone(value); },
+  });
+  assert.equal(asyncWs.state, 'ready');
+  assert.equal(savedAsync.state, 'ready');
+  assert.equal(existsSync(join(asyncWs.path, 'assets', 'heavy', 'blob.bin')), false);
+  assert.deepEqual(inspectWorkspace({ projectRoot: root, workspace: asyncWs }).changes, []);
+});
+
+test('releaseCleanWorktree releases clean worktrees, refuses dirty ones, and supports deterministic rematerialization', async t => {
+  const { root } = fixture(t); repository(root);
+  mkdirSync(join(root, 'archive'), { recursive: true });
+  writeFileSync(join(root, 'archive', 'old.bin'), 'archived');
+  git(root, 'add', 'archive'); git(root, 'commit', '-m', 'add archive');
+
+  const { workspace: dirty } = create(root, 'dirty-wt', { mode: 'worktree', exclude: ['archive'] });
+  writeFileSync(join(dirty.path, 'calc.py'), 'dirty\n');
+  const refusedDirty = releaseCleanWorktree({ projectRoot: root, workspace: dirty });
+  assert.equal(refusedDirty.released, false);
+  assert.equal(refusedDirty.reason, 'has-changes');
+  assert.equal(existsSync(dirty.path), true);
+
+  const { workspace: committed } = create(root, 'commit-wt', { mode: 'worktree' });
+  writeFileSync(join(committed.path, 'calc.py'), 'committed\n');
+  git(committed.path, 'add', 'calc.py'); git(committed.path, 'commit', '-m', 'worker commit');
+  const refusedCommit = releaseCleanWorktree({ projectRoot: root, workspace: committed });
+  assert.equal(refusedCommit.released, false);
+  assert.equal(refusedCommit.reason, 'has-commits');
+
+  const { workspace: clean } = create(root, 'clean-wt', { mode: 'worktree', exclude: ['archive'] });
+  const dry = releaseCleanWorktree({ projectRoot: root, workspace: clean, dryRun: true });
+  assert.equal(dry.released, false); assert.equal(dry.wouldRelease, true);
+  assert.equal(existsSync(clean.path), true);
+
+  const released = releaseCleanWorktree({ projectRoot: root, workspace: clean, reason: 'terminal-clean' });
+  assert.equal(released.released, true);
+  assert.equal(released.workspace.state, 'released');
+  assert.equal(existsSync(clean.path), false);
+  assert.equal(spawnSync('git', ['-C', root, 'show-ref', '--verify', `refs/heads/${clean.branch}`]).status !== 0, true);
+
+  const inspected = inspectWorkspace({ projectRoot: root, workspace: released.workspace });
+  assert.equal(inspected.released, true);
+  assert.deepEqual(inspected.changes, []);
+
+  // Re-materialization restores the exact same provisionId, path, branch, and sparse exclusions.
+  let lastSaved;
+  const rematerialized = await prepareWorkspaceAsync({
+    projectRoot: root, ticketId: 'clean-wt', existing: released.workspace,
+    config: { mode: 'worktree', exclude: ['archive'] },
+    persist(value) { lastSaved = structuredClone(value); },
+  });
+  assert.equal(rematerialized.state, 'ready');
+  assert.equal(lastSaved.state, 'ready');
+  assert.equal(rematerialized.provisionId, clean.provisionId);
+  assert.equal(rematerialized.path, clean.path);
+  assert.equal(rematerialized.branch, clean.branch);
+  assert.equal(existsSync(join(rematerialized.path, 'calc.py')), true);
+  assert.equal(existsSync(join(rematerialized.path, 'archive', 'old.bin')), false);
+});
+
+test('cleanupOrphanPreparingWorktree cleans interrupted preparing records and refuses diverged branches', t => {
+  const { root } = fixture(t); repository(root);
+  const baseCommit = git(root, 'rev-parse', 'HEAD');
+  git(root, 'branch', 'js-superagent/orphan-1', baseCommit);
+  const wsPath = join(stateDir(root), 'workspaces', 'orphan-1');
+  const recordsDir = join(stateDir(root), 'workspaces', '.records');
+  mkdirSync(recordsDir, { recursive: true, mode: 0o700 });
+  const orphan = {
+    mode: 'worktree', path: wsPath, projectRoot: realpathSync(root), ticketId: 'orphan-1',
+    createdAt: new Date().toISOString(), state: 'preparing', provisionId: '11111111-1111-4111-8111-111111111111',
+    config: { mode: 'worktree', exclude: [] }, baseCommit, branch: 'js-superagent/orphan-1',
+  };
+  writeFileSync(join(recordsDir, 'orphan-1.json'), JSON.stringify(orphan, null, 2));
+
+  const dry = cleanupOrphanPreparingWorktree({ projectRoot: root, workspace: orphan, dryRun: true });
+  assert.equal(dry.wouldClean, true); assert.equal(dry.branchExists, true);
+
+  const cleaned = cleanupOrphanPreparingWorktree({ projectRoot: root, workspace: orphan });
+  assert.equal(cleaned.cleaned, true); assert.equal(cleaned.branchDeleted, true);
+  assert.equal(existsSync(join(recordsDir, 'orphan-1.json')), false);
+  assert.equal(spawnSync('git', ['-C', root, 'show-ref', '--verify', 'refs/heads/js-superagent/orphan-1']).status !== 0, true);
 });

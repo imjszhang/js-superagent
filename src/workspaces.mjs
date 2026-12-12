@@ -1,10 +1,10 @@
 import {
   constants, lstatSync, realpathSync, mkdirSync, readdirSync, readFileSync,
-  writeFileSync, renameSync, openSync, closeSync, readSync, writeSync, fstatSync, readlinkSync, chmodSync,
+  writeFileSync, renameSync, openSync, closeSync, readSync, writeSync, fstatSync, readlinkSync, chmodSync, rmSync,
 } from 'node:fs';
 import { join, resolve, isAbsolute, dirname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { ensureProjectStateDirectory, projectStateDirectory } from './state-paths.mjs';
 import { assertProjectIdentity } from './project-identity.mjs';
 import { materialSnapshotDigest, materialPathAllowed } from './materials.mjs';
@@ -14,6 +14,7 @@ const IGNORED = new Set(['.git', '.js-superagent', 'node_modules', '.venv', 'ven
 const MAX_FILES = 20_000;
 const MAX_BYTES = 256 * 1024 * 1024;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const DEFAULT_GIT_TIMEOUT_MS = 180_000;
 const digest = data => createHash('sha256').update(data).digest('hex');
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 function exists(path) {
@@ -31,7 +32,8 @@ function normalizeConfig(value = { mode: 'in-place' }) {
   if (value.exclude !== undefined && (!Array.isArray(value.exclude) || value.exclude.some(path =>
     typeof path !== 'string' || !path || path.includes('\\') || path.includes('\0') || isAbsolute(path) ||
     path.split('/').some(part => !part || part === '.' || part === '..')))) throw new Error('workspace.exclude must contain relative paths without dot segments');
-  return { mode: value.mode, ...(value.baseRef === undefined ? {} : { baseRef: value.baseRef }), exclude: value.exclude ?? [] };
+  if (value.gitTimeoutMs !== undefined && (!Number.isSafeInteger(value.gitTimeoutMs) || value.gitTimeoutMs < 1_000 || value.gitTimeoutMs > 600_000)) throw new Error('workspace.gitTimeoutMs must be an integer between 1000 and 600000');
+  return { mode: value.mode, ...(value.baseRef === undefined ? {} : { baseRef: value.baseRef }), exclude: value.exclude ?? [], ...(value.gitTimeoutMs === undefined ? {} : { gitTimeoutMs: value.gitTimeoutMs }) };
 }
 function canonicalProject(projectRoot) { return realpathSync(text(projectRoot, 'projectRoot')); }
 function ensureDirectory(path) {
@@ -66,13 +68,90 @@ function writeRecord(file, value) {
   writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   renameSync(temporary, file);
 }
-function git(cwd, args, allowFailure = false) {
+function gitEnv() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  return { ...env, GIT_TERMINAL_PROMPT: '0' };
+}
+function sparseCheckoutInput(exclude) {
+  const escape = path => path.replace(/([\\*?[\]])/g, '\\$1');
+  const lines = ['/*'];
+  for (const entry of exclude) {
+    const escaped = escape(entry);
+    lines.push(`!/${escaped}`, `!/${escaped}/`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+function git(cwd, args, options = false) {
+  const { allowFailure = false, timeout = DEFAULT_GIT_TIMEOUT_MS, input = undefined } = typeof options === 'boolean' ? { allowFailure: options } : (options ?? {});
   const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], {
-    encoding: 'utf8', env: { ...env, GIT_TERMINAL_PROMPT: '0' }, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
+    encoding: 'utf8', env: gitEnv(), timeout, maxBuffer: 8 * 1024 * 1024, ...(input === undefined ? {} : { input }),
   });
   if (!allowFailure && (result.error || result.status !== 0)) throw new Error(`Git workspace operation failed: ${result.error?.message ?? result.stderr.trim()}`);
   return result;
+}
+function gitAsync(cwd, args, options = {}) {
+  const { allowFailure = false, timeout = DEFAULT_GIT_TIMEOUT_MS, input = undefined, signal = undefined } = typeof options === 'boolean' ? { allowFailure: options } : (options ?? {});
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) return rejectPromise(new Error('Git workspace operation failed: aborted'));
+    const child = spawn('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], {
+      env: gitEnv(), stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    });
+    const stdoutChunks = [], stderrChunks = [];
+    let stdoutBytes = 0, stderrBytes = 0, settled = false, timedOut = false, aborted = false, killTimer;
+    const maxBuffer = 8 * 1024 * 1024;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const terminate = () => {
+      try { child.kill('SIGTERM'); } catch { /* Already exited. */ }
+      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* Already exited. */ } }, 2_000);
+      killTimer.unref?.();
+    };
+    const onAbort = () => { aborted = true; terminate(); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = timeout > 0 ? setTimeout(() => { timedOut = true; terminate(); }, timeout) : null;
+    timer?.unref?.();
+    child.stdout.on('data', chunk => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes <= maxBuffer) stdoutChunks.push(chunk);
+    });
+    child.stderr.on('data', chunk => {
+      stderrBytes += chunk.length;
+      if (stderrBytes <= maxBuffer) stderrChunks.push(chunk);
+    });
+    if (input !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input, 'utf8');
+    }
+    child.on('error', error => {
+      if (settled) return;
+      settled = true; cleanup();
+      if (allowFailure) resolvePromise({ status: null, stdout: '', stderr: '', error });
+      else rejectPromise(new Error(`Git workspace operation failed: ${error.message}`));
+    });
+    child.on('close', (status, exitSignal) => {
+      if (settled) return;
+      settled = true; cleanup();
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      const error = aborted ? new Error('aborted') : timedOut ? Object.assign(new Error(`spawn git ETIMEDOUT (${timeout}ms)`), { code: 'ETIMEDOUT' }) : null;
+      const result = { status, signal: exitSignal, stdout, stderr, ...(error ? { error } : {}) };
+      if (!allowFailure && (error || status !== 0)) rejectPromise(new Error(`Git workspace operation failed: ${error?.message ?? (stderr.trim() || `exit ${status}`)}`));
+      else resolvePromise(result);
+    });
+  });
+}
+function rollbackWorktreeSync(root, paths, branch, createdBranch) {
+  try { if (exists(paths.path)) rmSync(paths.path, { recursive: true, force: true }); } catch { /* Best-effort rollback. */ }
+  git(root, ['worktree', 'prune'], true);
+  if (createdBranch) git(root, ['branch', '-D', '--', branch], true);
+}
+async function rollbackWorktreeAsync(root, paths, branch, createdBranch) {
+  try { if (exists(paths.path)) rmSync(paths.path, { recursive: true, force: true }); } catch { /* Best-effort rollback. */ }
+  await gitAsync(root, ['worktree', 'prune'], { allowFailure: true, timeout: 30_000 });
+  if (createdBranch) await gitAsync(root, ['branch', '-D', '--', branch], { allowFailure: true, timeout: 30_000 });
 }
 function detectGit(projectRoot) {
   const result = git(projectRoot, ['rev-parse', '--show-toplevel'], true);
@@ -247,6 +326,82 @@ export function validateWorkspace({ projectRoot, workspace }) {
   return structuredClone(workspace);
 }
 
+function validateReleasedWorkspace({ projectRoot, workspace }) {
+  const root = canonicalProject(projectRoot);
+  if (!workspace || workspace.projectRoot !== root || workspace.state !== 'released' || workspace.mode !== 'worktree') throw new Error('Invalid released workspace');
+  const generation = generationOf(workspace.generation);
+  const paths = layout(root, workspace.ticketId, false, generation);
+  if (workspace.path !== paths.path) throw new Error('Released workspace path does not match managed directory');
+  if (exists(paths.path)) throw new Error('Released workspace directory unexpectedly exists; inspect before continuing');
+  const record = regularRecord(paths.record);
+  if (!sameIdentity(workspace, record) || record.state !== 'released') throw new Error('Released workspace ownership record does not match');
+  return structuredClone(workspace);
+}
+
+function provisionWorktreeSync(root, paths, workspace) {
+  const gitTimeout = workspace.config?.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  if (!exists(paths.path)) {
+    const branchExistedBefore = git(root, ['show-ref', '--verify', '--quiet', `refs/heads/${workspace.branch}`], true).status === 0;
+    if (branchExistedBefore) {
+      git(root, ['worktree', 'add', '--no-track', '-b', workspace.branch, '--', paths.path, workspace.baseCommit], { timeout: gitTimeout });
+    } else {
+      writeRecord(paths.record, { ...workspace, branchCreated: true });
+      try {
+        if (workspace.config?.exclude?.length) {
+          git(root, ['worktree', 'add', '--no-track', '--no-checkout', '-b', workspace.branch, '--', paths.path, workspace.baseCommit], { timeout: gitTimeout });
+          git(paths.path, ['sparse-checkout', 'set', '--no-cone', '--stdin'], { timeout: gitTimeout, input: sparseCheckoutInput(workspace.config.exclude) });
+          git(paths.path, ['checkout', '-q'], { timeout: gitTimeout });
+        } else {
+          git(root, ['worktree', 'add', '--no-track', '-b', workspace.branch, '--', paths.path, workspace.baseCommit], { timeout: gitTimeout });
+        }
+      } catch (error) {
+        rollbackWorktreeSync(root, paths, workspace.branch, true);
+        writeRecord(paths.record, workspace);
+        throw error;
+      }
+    }
+  }
+  const identity = gitIdentity(root, workspace);
+  ownerMarker(paths.path, workspace, true);
+  const next = { ...workspace, ...identity, state: 'ready' };
+  delete next.branchCreated;
+  delete next.releasedAt;
+  delete next.releaseReason;
+  return next;
+}
+
+async function provisionWorktreeAsync(root, paths, workspace, signal) {
+  const gitTimeout = workspace.config?.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  if (!exists(paths.path)) {
+    const branchExistedBefore = (await gitAsync(root, ['show-ref', '--verify', '--quiet', `refs/heads/${workspace.branch}`], { allowFailure: true, timeout: 30_000, signal })).status === 0;
+    if (branchExistedBefore) {
+      await gitAsync(root, ['worktree', 'add', '--no-track', '-b', workspace.branch, '--', paths.path, workspace.baseCommit], { timeout: gitTimeout, signal });
+    } else {
+      writeRecord(paths.record, { ...workspace, branchCreated: true });
+      try {
+        if (workspace.config?.exclude?.length) {
+          await gitAsync(root, ['worktree', 'add', '--no-track', '--no-checkout', '-b', workspace.branch, '--', paths.path, workspace.baseCommit], { timeout: gitTimeout, signal });
+          await gitAsync(paths.path, ['sparse-checkout', 'set', '--no-cone', '--stdin'], { timeout: gitTimeout, input: sparseCheckoutInput(workspace.config.exclude), signal });
+          await gitAsync(paths.path, ['checkout', '-q'], { timeout: gitTimeout, signal });
+        } else {
+          await gitAsync(root, ['worktree', 'add', '--no-track', '-b', workspace.branch, '--', paths.path, workspace.baseCommit], { timeout: gitTimeout, signal });
+        }
+      } catch (error) {
+        await rollbackWorktreeAsync(root, paths, workspace.branch, true);
+        writeRecord(paths.record, workspace);
+        throw error;
+      }
+    }
+  }
+  const identity = gitIdentity(root, workspace);
+  ownerMarker(paths.path, workspace, true);
+  const next = { ...workspace, ...identity, state: 'ready' };
+  delete next.branchCreated;
+  delete next.releasedAt;
+  delete next.releaseReason;
+  return next;
+}
+
 /** Provision one pinned workspace. persist must synchronously save each state transition. */
 export function prepareWorkspace({ projectRoot, ticketId, config = { mode: 'in-place' }, existing, persist, sourceWorkspace, scopePaths, materialSnapshot,
   generation = existing?.generation ?? 0, previousProvisionId = existing?.previousProvisionId, continuationId = existing?.continuationId,
@@ -275,6 +430,21 @@ export function prepareWorkspace({ projectRoot, ticketId, config = { mode: 'in-p
     return validateWorkspace({ projectRoot: root, workspace: existing });
   }
   let workspace = existing;
+  if (workspace?.state === 'released') {
+    if (workspace.ticketId !== ticketId) throw new Error('Saved workspace belongs to another ticket');
+    const released = validateReleasedWorkspace({ projectRoot: root, workspace });
+    if (git(root, ['cat-file', '-e', `${released.baseCommit}^{commit}`], true).status !== 0) throw new Error('Released workspace baseline commit is no longer available locally');
+    const rematerializing = { ...released, state: 'preparing', rematerializedAt: new Date().toISOString() };
+    delete rematerializing.releasedAt;
+    delete rematerializing.releaseReason;
+    const paths = layout(root, ticketId, true, generation);
+    writeRecord(paths.record, rematerializing);
+    persist(structuredClone(rematerializing));
+    const ready = provisionWorktreeSync(root, paths, rematerializing);
+    writeRecord(paths.record, ready);
+    persist(structuredClone(ready));
+    return structuredClone(ready);
+  }
   if (workspace && (workspace.state !== 'preparing' || workspace.projectRoot !== root || workspace.ticketId !== ticketId)) throw new Error('Invalid saved workspace provisioning state');
   if (!workspace) {
     let mode = settings.mode, fallbackReason;
@@ -344,10 +514,7 @@ export function prepareWorkspace({ projectRoot, ticketId, config = { mode: 'in-p
     writeFileSync(paths.record, JSON.stringify(workspace, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   }
   if (workspace.mode === 'worktree') {
-    if (!exists(paths.path)) git(root, ['worktree', 'add', '--no-track', '-b', workspace.branch, '--', paths.path, workspace.baseCommit]);
-    const identity = gitIdentity(root, workspace);
-    ownerMarker(paths.path, workspace, true);
-    workspace = { ...workspace, ...identity, state: 'ready' };
+    workspace = provisionWorktreeSync(root, paths, workspace);
   } else {
     if (exists(paths.path)) throw new Error('Incomplete copy workspace requires inspection; completed ownership record is missing');
     // Each incomplete staging attempt is preserved; no pre-existing user files are removed.
@@ -390,6 +557,78 @@ export function prepareWorkspace({ projectRoot, ticketId, config = { mode: 'in-p
   return structuredClone(workspace);
 }
 
+/** Asynchronous variant of prepareWorkspace that avoids blocking the event loop during Git worktree checkout. */
+export async function prepareWorkspaceAsync({ projectRoot, ticketId, config = { mode: 'in-place' }, existing, persist, sourceWorkspace, scopePaths, materialSnapshot,
+  generation = existing?.generation ?? 0, previousProvisionId = existing?.previousProvisionId, continuationId = existing?.continuationId,
+  preparationId = existing?.preparationId, signal } = {}) {
+  const root = canonicalProject(projectRoot), settings = normalizeConfig(config);
+  generationOf(generation);
+  if (existing?.state === 'ready' || materialSnapshot || sourceWorkspace || settings.mode === 'in-place' || settings.mode === 'copy') {
+    return prepareWorkspace({ projectRoot, ticketId, config, existing, persist, sourceWorkspace, scopePaths, materialSnapshot, generation, previousProvisionId, continuationId, preparationId });
+  }
+  if (existing?.state === 'released') {
+    if (typeof persist !== 'function') throw new Error('Workspace provisioning requires a persistence callback');
+    if (existing.ticketId !== ticketId) throw new Error('Saved workspace belongs to another ticket');
+    const released = validateReleasedWorkspace({ projectRoot: root, workspace: existing });
+    if ((await gitAsync(root, ['cat-file', '-e', `${released.baseCommit}^{commit}`], { allowFailure: true, timeout: 30_000, signal })).status !== 0) throw new Error('Released workspace baseline commit is no longer available locally');
+    const rematerializing = { ...released, state: 'preparing', rematerializedAt: new Date().toISOString() };
+    delete rematerializing.releasedAt;
+    delete rematerializing.releaseReason;
+    const paths = layout(root, ticketId, true, generation);
+    writeRecord(paths.record, rematerializing);
+    persist(structuredClone(rematerializing));
+    const ready = await provisionWorktreeAsync(root, paths, rematerializing, signal);
+    writeRecord(paths.record, ready);
+    persist(structuredClone(ready));
+    return structuredClone(ready);
+  }
+  const repository = ['auto', 'worktree'].includes(settings.mode) ? detectGit(root) : null;
+  const resolvedMode = settings.mode === 'auto' ? (repository && !repository.nested ? 'worktree' : 'copy') : settings.mode;
+  if (resolvedMode !== 'worktree') {
+    return prepareWorkspace({ projectRoot, ticketId, config, existing, persist, sourceWorkspace, scopePaths, materialSnapshot, generation, previousProvisionId, continuationId, preparationId });
+  }
+  if (generation && (preparationId
+    ? true
+    : !/^[a-f\d-]{36}$/.test(previousProvisionId ?? '') || !/^[A-Za-z\d_-]{1,120}$/.test(continuationId ?? ''))) throw new Error('Continuation workspace requires an explicit predecessor and identity');
+  if (existing && (generationOf(existing.generation) !== generation || existing.previousProvisionId !== previousProvisionId || existing.continuationId !== continuationId || existing.preparationId !== preparationId)) throw new Error('Workspace generation changed; inspect its existing ownership');
+  if (typeof persist !== 'function') throw new Error('Workspace provisioning requires a persistence callback');
+  if (!/^[a-zA-Z0-9_-]{1,120}$/.test(ticketId ?? '')) throw new Error('Invalid workspace ticket ID');
+  let workspace = existing;
+  if (workspace && (workspace.state !== 'preparing' || workspace.projectRoot !== root || workspace.ticketId !== ticketId)) throw new Error('Invalid saved workspace provisioning state');
+  if (!workspace) {
+    if (!repository || repository.nested) throw new Error('Worktree mode requires the exact Git project root; use copy for a nested project or ordinary directory');
+    workspace = { mode: 'worktree', path: join(projectStateDirectory(root), 'workspaces', workspaceName(ticketId, generation)),
+      projectRoot: root, ticketId, createdAt: new Date().toISOString(), state: 'preparing', provisionId: randomUUID(),
+      config: settings, ...(generation ? { generation, previousProvisionId, ...(continuationId ? { continuationId } : {}) } : {}),
+      ...(preparationId ? { preparationId } : {}) };
+    const base = await gitAsync(root, ['rev-parse', '--verify', '--end-of-options', `${settings.baseRef ?? 'HEAD'}^{commit}`], { allowFailure: true, timeout: 30_000, signal });
+    if (base.status !== 0) throw new Error('Git workspace needs an existing base commit; create an initial commit or explicitly select copy mode');
+    workspace.baseCommit = base.stdout.trim();
+    workspace.branch = generation ? `js-superagent-continuation/${ticketId}/g${generation}` : `js-superagent/${ticketId}`;
+    workspace.sourceDirty = !!(await gitAsync(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.', ':(exclude).js-superagent'], { timeout: settings.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS, signal })).stdout;
+    if (exists(workspace.path)) throw new Error(`Workspace destination already exists: ${workspace.path}`);
+    layout(root, ticketId, true, generation);
+    persist(structuredClone(workspace));
+  }
+  const paths = layout(root, ticketId, true, generation);
+  if (workspace.path !== paths.path || workspace.mode !== 'worktree') throw new Error('Unsafe workspace provisioning destination');
+  if (exists(paths.record)) {
+    const recorded = regularRecord(paths.record);
+    if (!sameIdentity(workspace, recorded)) throw new Error('Workspace destination has a different owner');
+    if (recorded.state === 'ready') {
+      const recovered = validateWorkspace({ projectRoot: root, workspace: recorded });
+      persist(recovered); return recovered;
+    }
+  } else {
+    if (exists(paths.path)) throw new Error('Unowned workspace destination exists; refusing to overwrite');
+    writeFileSync(paths.record, JSON.stringify(workspace, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  }
+  workspace = await provisionWorktreeAsync(root, paths, workspace, signal);
+  writeRecord(paths.record, workspace);
+  persist(structuredClone(workspace));
+  return structuredClone(workspace);
+}
+
 /** Read-only preflight. Committed old changes are history; uncommitted work is never discarded. */
 export function inspectContinuationWorkspace({ projectRoot, workspace, expectedHead } = {}) {
   let saved;
@@ -416,6 +655,20 @@ export function prepareContinuationWorkspace({ projectRoot, ticketId, previousWo
       existing.continuationId !== continuationId || existing.generation !== generation)) throw new Error('Continuation target changed after preparation');
   return prepareWorkspace({ projectRoot: root, ticketId, config: { ...config, mode: 'worktree', baseRef: baseCommit }, existing,
     generation, previousProvisionId: previousWorkspace.provisionId, continuationId, persist });
+}
+
+export async function prepareContinuationWorkspaceAsync({ projectRoot, ticketId, previousWorkspace, baseCommit, generation,
+  continuationId, existing, persist, config = { mode: 'worktree' }, expectedPreviousHead, signal }) {
+  if (!/^[a-f\d]{40}$/.test(baseCommit ?? '') || previousWorkspace?.ticketId !== ticketId ||
+      generationOf(generation) !== generationOf(previousWorkspace?.generation) + 1) throw new Error('Invalid pinned continuation target');
+  const inspected = inspectContinuationWorkspace({ projectRoot, workspace: previousWorkspace, expectedHead: expectedPreviousHead });
+  if (inspected.status !== 'ready') throw Object.assign(new Error(`Continuation requires inspection: ${inspected.reason}`), { continuationReason: inspected.reason });
+  const root = canonicalProject(projectRoot);
+  if ((await gitAsync(root, ['cat-file', '-e', `${baseCommit}^{commit}`], { allowFailure: true, timeout: 30_000, signal })).status !== 0) throw new Error('Pinned continuation commit is not available locally');
+  if (existing && (existing.baseCommit !== baseCommit || existing.previousProvisionId !== previousWorkspace.provisionId ||
+      existing.continuationId !== continuationId || existing.generation !== generation)) throw new Error('Continuation target changed after preparation');
+  return prepareWorkspaceAsync({ projectRoot: root, ticketId, config: { ...config, mode: 'worktree', baseRef: baseCommit }, existing,
+    generation, previousProvisionId: previousWorkspace.provisionId, continuationId, persist, signal });
 }
 
 /** A child receives a bounded snapshot of its parent's current files, including uncommitted changes. */
@@ -461,6 +714,10 @@ export function captureWorkspaceFiles({ projectRoot, workspace, paths }) {
 
 /** Read-only change summary against the pinned baseline, independent of later source edits. */
 export function inspectWorkspace({ projectRoot, workspace }) {
+  if (workspace?.state === 'released') {
+    const saved = validateReleasedWorkspace({ projectRoot, workspace });
+    return { workspace: saved, isolation: true, released: true, changes: [] };
+  }
   const saved = validateWorkspace({ projectRoot, workspace });
   if (saved.mode === 'in-place') return { workspace: saved, isolation: false, changes: [], limitation: 'In-place execution has no isolated baseline; inspect the project directly.' };
   const changes = [];
@@ -480,4 +737,59 @@ export function inspectWorkspace({ projectRoot, workspace }) {
   }
   changes.sort((a, b) => a.path.localeCompare(b.path));
   return { workspace: saved, isolation: true, changes };
+}
+
+/** Release a verified-clean Git worktree directory and branch while preserving its ownership record as released. */
+export function releaseCleanWorktree({ projectRoot, workspace, reason = 'terminal-clean', dryRun = false } = {}) {
+  const root = canonicalProject(projectRoot);
+  const saved = validateWorkspace({ projectRoot: root, workspace });
+  if (saved.mode !== 'worktree') return { released: false, reason: 'not-worktree', workspace: saved };
+  const head = git(saved.path, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
+  if (head !== saved.baseCommit) return { released: false, reason: 'has-commits', head, workspace: saved };
+  const inspection = inspectWorkspace({ projectRoot: root, workspace: saved });
+  if (inspection.changes.length) return { released: false, reason: 'has-changes', changes: inspection.changes, workspace: saved };
+  if (dryRun) return { released: false, wouldRelease: true, reason, workspace: saved };
+  const generation = generationOf(saved.generation);
+  const paths = layout(root, saved.ticketId, false, generation);
+  const next = { ...saved, state: 'released', releasedAt: new Date().toISOString(), releaseReason: reason };
+  delete next.gitDir;
+  delete next.commonDir;
+  git(root, ['worktree', 'remove', '--force', '--', saved.path]);
+  git(root, ['worktree', 'prune'], true);
+  const branchRef = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${saved.branch}`], true);
+  if (branchRef.status === 0 && branchRef.stdout.trim() === saved.baseCommit) {
+    git(root, ['branch', '-D', '--', saved.branch], true);
+  }
+  writeRecord(paths.record, next);
+  return { released: true, reason, workspace: next };
+}
+
+/** Clean up an interrupted preparing worktree record and orphan branch at baseCommit when no directory exists. */
+export function cleanupOrphanPreparingWorktree({ projectRoot, workspace, dryRun = false } = {}) {
+  const root = canonicalProject(projectRoot);
+  if (!workspace || workspace.projectRoot !== root || workspace.mode !== 'worktree' || workspace.state !== 'preparing') {
+    return { cleaned: false, reason: 'not-preparing-worktree' };
+  }
+  const generation = generationOf(workspace.generation);
+  const paths = layout(root, workspace.ticketId, false, generation);
+  if (workspace.path !== paths.path) return { cleaned: false, reason: 'path-mismatch' };
+  if (exists(paths.path)) return { cleaned: false, reason: 'directory-exists' };
+  let branchTip = null;
+  if (workspace.branch) {
+    const ref = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${workspace.branch}`], true);
+    if (ref.status === 0) branchTip = ref.stdout.trim();
+  }
+  const branchAtBase = Boolean(branchTip && workspace.baseCommit && branchTip === workspace.baseCommit);
+  if (branchTip && !branchAtBase) return { cleaned: false, reason: 'branch-diverged' };
+  if (dryRun) return { cleaned: false, wouldClean: true, branchExists: Boolean(branchTip) };
+  git(root, ['worktree', 'prune'], true);
+  let branchDeleted = false;
+  if (branchAtBase) {
+    branchDeleted = git(root, ['branch', '-D', '--', workspace.branch], true).status === 0;
+  }
+  if (exists(paths.record)) {
+    const recorded = regularRecord(paths.record);
+    if (sameIdentity(workspace, recorded) && recorded.state === 'preparing') rmSync(paths.record, { force: true });
+  }
+  return { cleaned: true, branchDeleted };
 }

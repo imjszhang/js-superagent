@@ -7,7 +7,7 @@ import { assertDatabaseAvailable } from './database-maintenance.mjs';
 import { DEFAULT_DRIVER, PROJECT_EXECUTION_DRIVERS, RETIRED_DRIVERS } from './harness/builtin.mjs';
 import { assertStateMigrated, ensureProjectStateDirectory, projectStateDirectory } from './state-paths.mjs';
 
-const workspaceKeys = ['mode', 'baseRef', 'exclude'];
+const workspaceKeys = ['mode', 'baseRef', 'exclude', 'gitTimeoutMs'];
 const executionKeys = ['driver', 'executable', 'model', 'timeoutMs', 'startupTimeoutMs', 'killGraceMs'];
 const githubKeys = ['repository', 'allowedActors', 'issues', 'command', 'executable', 'pollIntervalMs', 'ci', 'app', 'account', 'webhook'];
 const feishuKeys = ['enabled', 'appId', 'appSecretEnv', 'appSecretPath', 'botOpenId', 'tenantKey', 'chats', 'operator'];
@@ -49,6 +49,7 @@ function workspace(value, partial = false) {
       return path;
     }))];
   }
+  if (value.gitTimeoutMs !== undefined) result.gitTimeoutMs = integer(value.gitTimeoutMs, 'workspace.gitTimeoutMs', 600_000, 1_000);
   return result;
 }
 function execution(value, partial = false) {

@@ -84,7 +84,12 @@ import { PassScheduler } from './runtime/pass-scheduler.mjs';
 import { Outbox } from './outbox.mjs';
 import { migrateLegacy } from './migration.mjs';
 import { DEFAULT_EXECUTION_DRIVER, initializeProjectConfig, readProjectConfig, mergeProjectConfig, writeProjectConfig, validateProjectOptions } from './config.mjs';
-import { prepareWorkspace, prepareChildWorkspaceSnapshot, prepareContinuationWorkspace, inspectContinuationWorkspace, inspectWorkspace as inspectProjectWorkspace } from './workspaces.mjs';
+import {
+  prepareWorkspace, prepareWorkspaceAsync, prepareChildWorkspaceSnapshot,
+  prepareContinuationWorkspace, prepareContinuationWorkspaceAsync,
+  inspectContinuationWorkspace, inspectWorkspace as inspectProjectWorkspace,
+  releaseCleanWorktree, cleanupOrphanPreparingWorktree,
+} from './workspaces.mjs';
 import { createHarnessRegistry } from './harness/registry.mjs';
 import { validatePolicyConfig, normalizeGitHubActorTrigger, retainedFeishuSupplementAllowed } from './policy.mjs';
 import { observeGitHubCi } from './runtime/github-ci-observation.mjs';
@@ -3911,6 +3916,99 @@ export class ProjectRuntime {
     if (!workspace) return { workspace: null, changes: [] };
     return inspectProjectWorkspace({ projectRoot: this.projectRoot, workspace });
   }
+  #canReleaseWorktree(meta, domain, { allowFailed = false, ignoreExecutionToken = null, manual = false } = {}) {
+    if (!meta?.workspace || meta.workspace.mode !== 'worktree' || meta.workspace.state !== 'ready') return false;
+    if (!domain) return false;
+    const ended = Boolean(domain.ended);
+    const failed = allowFailed && this.#view(meta).status === 'failed';
+    if (!ended && !failed) return false;
+    if (this.#executions().some(row => row.value.publicId === meta.id && row.value.token !== ignoreExecutionToken)) return false;
+    if (this.#pendingDelivery(meta) || preparationPending(meta)) return false;
+    if (this.#store.listMeta('managed-job:').some(row => row.value.parent?.ticketId === meta.id && ['pending', 'running', 'interrupted'].includes(row.value.status))) return false;
+    if (this.#store.listMeta('native-handoff:').some(row => row.value.ticketId === meta.id && ['holding', 'resuming', 'closing', 'interrupted'].includes(row.value.status))) return false;
+    if (this.#pullRequests(meta.id).some(binding => binding.own && binding.lastObservedState !== 'closed')) return false;
+    if (!manual && (meta.github || meta.githubPull || this.#pullRequests(meta.id).length > 0)) return false;
+    return true;
+  }
+  #tryReleaseCleanWorktree(id, reason = 'terminal-clean', { ignoreExecutionToken = null } = {}) {
+    try {
+      const meta = this.#meta(id), domain = this.getDomainTicket(id);
+      if (!this.#canReleaseWorktree(meta, domain, { ignoreExecutionToken })) return null;
+      const result = releaseCleanWorktree({ projectRoot: this.projectRoot, workspace: meta.workspace, reason });
+      if (!result.released) return result;
+      this.#store.atomic(() => {
+        const current = this.#meta(id), latestDomain = this.getDomainTicket(id);
+        if (!this.#canReleaseWorktree(current, latestDomain, { ignoreExecutionToken }) || current.workspace?.provisionId !== meta.workspace.provisionId) return;
+        current.workspace = result.workspace;
+        current.updatedAt = this.#now();
+        this.#save(current);
+      });
+      return result;
+    } catch { return null; }
+  }
+  pruneWorkspaces({ dryRun = false, includePreparingOrphans = true } = {}) {
+    const released = [], cleanedPreparing = [], skipped = [];
+    const rows = this.#store.listMeta('ticket:');
+    for (const row of rows) {
+      const meta = row.value;
+      const workspace = meta?.workspace;
+      if (!workspace || workspace.mode !== 'worktree') continue;
+      const domain = this.#store.tickets.get(meta.domainId);
+      const status = domain ? this.#view(meta).status : 'unknown';
+      if (workspace.state === 'released') {
+        skipped.push({ ticketId: meta.id, status, reason: 'already-released' });
+        continue;
+      }
+      if (workspace.state === 'preparing') {
+        if (!includePreparingOrphans) { skipped.push({ ticketId: meta.id, status, reason: 'preparing-skipped' }); continue; }
+        const active = this.#executions().some(exec => exec.value.publicId === meta.id);
+        const terminalOrFailed = Boolean(domain?.ended) || ['failed', 'cancelled', 'interrupted'].includes(status);
+        if (active || !terminalOrFailed) { skipped.push({ ticketId: meta.id, status, reason: 'preparing-active' }); continue; }
+        const cleaned = cleanupOrphanPreparingWorktree({ projectRoot: this.projectRoot, workspace, dryRun });
+        if (dryRun ? cleaned.wouldClean : cleaned.cleaned) {
+          if (!dryRun) {
+            this.#store.atomic(() => {
+              const current = this.#meta(meta.id);
+              if (current.workspace?.provisionId === workspace.provisionId && current.workspace?.state === 'preparing') {
+                delete current.workspace;
+                current.updatedAt = this.#now();
+                this.#save(current);
+              }
+            });
+          }
+          cleanedPreparing.push({ ticketId: meta.id, status, branch: workspace.branch, ...(dryRun ? { wouldClean: true } : { branchDeleted: cleaned.branchDeleted }) });
+        } else {
+          skipped.push({ ticketId: meta.id, status, reason: cleaned.reason ?? 'preparing-not-cleaned' });
+        }
+        continue;
+      }
+      if (!this.#canReleaseWorktree(meta, domain, { allowFailed: true, manual: true })) {
+        skipped.push({ ticketId: meta.id, status, reason: 'not-eligible' });
+        continue;
+      }
+      try {
+        const result = releaseCleanWorktree({ projectRoot: this.projectRoot, workspace, reason: 'manual-prune', dryRun });
+        if (dryRun ? result.wouldRelease : result.released) {
+          if (!dryRun) {
+            this.#store.atomic(() => {
+              const current = this.#meta(meta.id);
+              if (current.workspace?.provisionId === workspace.provisionId && current.workspace?.state === 'ready') {
+                current.workspace = result.workspace;
+                current.updatedAt = this.#now();
+                this.#save(current);
+              }
+            });
+          }
+          released.push({ ticketId: meta.id, status, path: workspace.path, branch: workspace.branch, ...(dryRun ? { wouldRelease: true } : { releasedAt: result.workspace.releasedAt }) });
+        } else {
+          skipped.push({ ticketId: meta.id, status, reason: result.reason, ...(result.changes ? { changes: result.changes.length } : {}) });
+        }
+      } catch (error) {
+        skipped.push({ ticketId: meta.id, status, reason: 'inspection-error', detail: error.message });
+      }
+    }
+    return { dryRun: Boolean(dryRun), scanned: rows.length, released, cleanedPreparing, skipped };
+  }
   #assertMaterialFreshness(id, provider = this.#materialReads(this.#meta(id))) {
     if (!provider) return null;
     const evidence = provider.checkFreshness();
@@ -5207,7 +5305,11 @@ export class ProjectRuntime {
       return this.#view(meta);
     });
   }
-  cancel(id, options = {}) { return this.#cancelTicket(id, normalizeCancellation(options)); }
+  cancel(id, options = {}) {
+    const view = this.#cancelTicket(id, normalizeCancellation(options));
+    this.#tryReleaseCleanWorktree(id, 'cancelled-clean');
+    return view;
+  }
   #cancelTicket(id, options, actor = null, event = null) {
     return this.#db().atomic(() => {
       const meta = this.#meta(id);
@@ -5599,10 +5701,11 @@ export class ProjectRuntime {
       target, generation: proof.generation, at: this.#now() });
     const priorIntent = this.#store.getMeta(`continuation:${intent.id}`);
     withExecution((_current, saved) => { saved.continuationInspection = { status: 'ready', at: this.#now() }; this.#store.setMeta(`continuation:${intent.id}`, { ...intent, ...(priorIntent?.provisioning ? { provisioning: priorIntent.provisioning } : {}) }); this.#save(saved); });
-    const workspace = prepareContinuationWorkspace({ projectRoot: this.projectRoot, ticketId: meta.id, previousWorkspace: meta.workspace,
+    const workspace = await prepareContinuationWorkspaceAsync({ projectRoot: this.projectRoot, ticketId: meta.id, previousWorkspace: meta.workspace,
       baseCommit: target.baseCommit, generation: intent.generation, continuationId: intent.id, expectedPreviousHead: proof.previousHeadSha,
       existing: this.#store.getMeta(`continuation:${intent.id}`)?.provisioning,
       config: this.#workspaceSecrets(this.#config(), meta.workspace),
+      signal: this.#controller.signal,
       persist: provisioning => withExecution(() => this.#store.setMeta(`continuation:${intent.id}`, { ...intent, provisioning })) });
     withExecution((_current, saved) => {
       if (saved.workspace.provisionId !== intent.previousProvisionId || !this.#policy().revalidate(this.getDomainTicket(saved.id).mandate)) throw new Error('Continuation predecessor or mandate changed');
@@ -5749,7 +5852,7 @@ export class ProjectRuntime {
       }),slotChanged,
       prepareChildWorkspace:({jobId,scope})=>jobsSettings.childWorkspace==='parent-snapshot'
         ?prepareChildWorkspaceSnapshot({projectRoot:this.projectRoot,ticketId:`child-${jobId}`,parentWorkspace:workspace,paths:scope.paths,persist:()=>{}})
-        :prepareWorkspace({projectRoot:this.projectRoot,ticketId:`child-${jobId}`,config:{...this.#workspaceSecrets(this.#config()),mode:'copy'},persist:()=>{}}),
+        :prepareWorkspaceAsync({projectRoot:this.projectRoot,ticketId:`child-${jobId}`,config:{...this.#workspaceSecrets(this.#config()),mode:'copy'},persist:()=>{},signal:this.#controller.signal}),
       createChildDriver:({parent})=>{
         const child=this.#machine.driver(this.#harnessRegistry.createDriver(jobsSettings.childExecution,{role:'child'}),'child');
         const inherited=this.#store.getMeta(`worker-policy:run:${parent.runId}`)?.snapshot;
@@ -5987,11 +6090,15 @@ export class ProjectRuntime {
           workspace = prepareMaterialWorkspace({projectRoot:this.projectRoot,ticketId:execution.publicId,materialSnapshot:sourceSnapshot,existing:savedWorkspace??undefined,
             preparationId:`initial-${execution.publicId}`,assertAuthorized:()=>withExecution((_current,meta)=>this.#validateTicketMaterials(meta)),
             persist:value=>withExecution((_current,meta)=>{meta.workspace=value;this.#save(meta);})});
-        } else workspace = prepareWorkspace({ projectRoot: this.projectRoot, ticketId: execution.publicId,
-          config: legacyWorkspace ? { mode: 'in-place' } : hostOnlyMaterials && workspaceConfig.mode === 'in-place' ? { ...workspaceConfig, mode: 'copy' } : workspaceConfig,
-          existing: this.getWorkspace(execution.publicId) ?? undefined,
-          persist: value => withExecution((_current, meta) => { meta.workspace = value; this.#save(meta); }),
-        });
+        } else {
+          const wasReleased = savedWorkspace?.state === 'released';
+          workspace = await prepareWorkspaceAsync({ projectRoot: this.projectRoot, ticketId: execution.publicId,
+            config: legacyWorkspace ? { mode: 'in-place' } : hostOnlyMaterials && workspaceConfig.mode === 'in-place' ? { ...workspaceConfig, mode: 'copy' } : workspaceConfig,
+            existing: savedWorkspace ?? undefined,
+            signal: this.#controller.signal,
+            persist: value => withExecution((_current, meta) => { meta.workspace = value; if (wasReleased && value.state === 'ready') delete meta.preparation; this.#save(meta); }),
+          });
+        }
         // Preparation can be slow; check shared cancellation before delivering the task.
         withExecution(() => {});
         const preparation = this.getDeliverySettings().prepare;
@@ -6346,6 +6453,7 @@ export class ProjectRuntime {
       });
       await this.#sweepNative();
       if(managedJobs?.persistent&&this.getDomainTicket(execution.publicId).ended)await this.#closeManaged(this.#jobsPool().get(execution.assignmentId));
+      if (this.getDomainTicket(execution.publicId).ended) this.#tryReleaseCleanWorktree(execution.publicId, 'terminal-clean', { ignoreExecutionToken: token });
     } catch (error) {
       // The driver may already have changed files. A failed commit must never silently replay it.
       this.#lastError = String(error); this.#runError = error; this.#retainLock = true;
