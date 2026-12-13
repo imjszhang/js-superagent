@@ -12,6 +12,7 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, 'state.sqlite');
   const store = new Store(path);
+  store.db.exec('PRAGMA user_version = 2');
   store.setMeta('sample', { value: 'before' }); store.close();
   return { root, path, assertStopped: () => true };
 }

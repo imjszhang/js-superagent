@@ -234,8 +234,8 @@ export async function reinitializeProject({ projectRoot, apply = false } = {}, d
       const identity = ensureProjectIdentity(root, next.projectId);
       const temporary = join(entry.backup.directory, 'new-state.sqlite');
       if (!existsSync(dbPath(root))) {
-        const store = new Store(temporary);
-        try { store.setMeta('instance:identity', { instanceId: identity.instanceId, stateId: identity.stateId }); store.setMeta('runtime:minimum-version', '0.15.0-alpha.0'); store.db.exec('PRAGMA user_version=15'); } finally { store.close(); }
+        const store = new Store(temporary, { initialIdentity: { instanceId: identity.instanceId, stateId: identity.stateId } });
+        store.close();
         renameSync(temporary, dbPath(root));
       }
       createMachineCoordinator({ projectRoot: root, projectId: next.projectId }, dependencies).register();

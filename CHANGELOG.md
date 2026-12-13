@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0-alpha.7 — 2026-12-13
+
+- Initialize brand-new project SQLite databases directly at schema 18 (`PRAGMA user_version = 18`) with `runtime:minimum-version` (`0.18.0-alpha.0`) and bound `instance:identity` written atomically during `init` and `project reinitialize`, so read-only project observation (`openProjectObserver`), `setup check`, and downstream tooling succeed immediately after fresh `init` without requiring `upgrade`.
+- Preserve fail-closed backward compatibility for existing pre-18 databases: read-only observers and `init()` never silently auto-migrate existing databases (schemas 2–17), legacy v1 databases continue upgrading to schema 2 with `.v1-backup` and require explicit `upgrade`, and unknown schemas (`> 18`) continue to be rejected without mutation.
+- On macOS, attach an advisory WAL file watcher (`state.sqlite-wal`) alongside the directory watcher in `watchStateChanges` so in-place SQLite WAL commits on already-initialized schema-18 databases reliably deliver change notifications without leaking watcher handles.
+
 ## 0.18.0-alpha.5 — 2026-12-12
 
 - Replace exact native CLI version locks with forward-compatible minimum-version checks across Codex, Cursor, and DSH adapters while keeping all fail-closed protocol, structural, and session-binding guarantees intact:

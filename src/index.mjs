@@ -172,7 +172,8 @@ export class ProjectRuntime {
       retained: () => this.#nativePool().size > 0 || [...this.#jobsPool().values()].some(entry => this.#executions().some(row => row.value.assignmentId === entry.assignmentId && (row.value.backgroundHeld || row.value.runId && !row.value.yielded))) });
     try { this.#machine.writable(); }
     catch(error) { if(/^(PROJECT_|MACHINE_)/.test(error.code??''))readOnly=true;else throw error; }
-    this.#store = new Store(join(dir, 'state.sqlite'), { readOnly, beforeWrite: () => this.#machine.writable(), onAfterCommitError: error => { this.#lastError = `Post-commit notification failed: ${error?.message ?? error}`; } });
+    const initialIdentity = !readOnly && identity.initialized && identity.matches ? { instanceId: identity.instanceId, stateId: identity.stateId } : undefined;
+    this.#store = new Store(join(dir, 'state.sqlite'), { readOnly, initialIdentity, beforeWrite: () => this.#machine.writable(), onAfterCommitError: error => { this.#lastError = `Post-commit notification failed: ${error?.message ?? error}`; } });
     try {
       const savedIdentity=this.#store.getMeta('instance:identity');
       if(savedIdentity && identity.initialized && (savedIdentity.instanceId!==identity.instanceId || savedIdentity.stateId!==identity.stateId)) {readOnly=true;this.#store.readOnly=true;}

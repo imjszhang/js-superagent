@@ -68,7 +68,8 @@ test('Schema 6 queries stay read-only; explicit schema 8 upgrade backs up and pr
   const env=fixture(t,{reportVersion:2,async run(){throw new Error('No model run is allowed');}}),r=env.runtime;
   const ticket=r.submit({text:'Saved pending ticket'}),path=join(stateDir(r.projectRoot), 'state.sqlite');
   const db=new Store(path);t.after(()=>db.close());
-  db.db.exec('DELETE FROM schema_migrations WHERE to_version>=7; PRAGMA user_version=6');db.setMeta('runtime:minimum-version','0.5.0-alpha.0');
+  if(db.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get())db.db.exec('DELETE FROM schema_migrations WHERE to_version>=7');
+  db.db.exec('PRAGMA user_version=6');db.setMeta('runtime:minimum-version','0.5.0-alpha.0');
   const before=r.getDomainTicket(ticket.id),saved=db.getMeta(`ticket:${ticket.id}`);
   r.getDetailed(ticket.id);r.githubStatus();r.ticketTrace(ticket.id);
   assert.equal(inspectDatabase(path).schemaVersion,6);

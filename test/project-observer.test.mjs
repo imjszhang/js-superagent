@@ -46,10 +46,10 @@ function fixture(t) {
 }
 function mockWatch(t) {
   const registrations = [];
-  const mock = t.mock.method(fs, 'watch', (_directory, listener) => {
+  const mock = t.mock.method(fs, 'watch', (target, listener) => {
     const emitter = new EventEmitter(); emitter.closed = false;
     emitter.close = () => { emitter.closed = true; };
-    registrations.push({ emitter, listener }); return emitter;
+    registrations.push({ target, emitter, listener }); return emitter;
   });
   syncBuiltinESMExports();
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
@@ -200,7 +200,7 @@ test('periodic reads find cross-process commits even when every native hint is s
     const db=new DatabaseSync(${JSON.stringify(f.path)});const row=db.prepare('SELECT data FROM domain_tickets WHERE id=?').get('domain-one');
     const ticket=JSON.parse(row.data);ticket.assignments[0].report={state:'ready',summary:'External commit'};
     db.prepare('UPDATE domain_tickets SET data=? WHERE id=?').run(JSON.stringify(ticket),'domain-one');db.close();`], { encoding: 'utf8' });
-  assert.equal(calls, 0); assert.equal(registrations.length, 1);
+  assert.equal(calls, 0); assert.equal(registrations.filter(r => r.target === f.directory).length, 1);
   assert.equal(observer.readTicket('one').report.summary, 'External commit');
   f.store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   assert.equal(observer.readTicket('one').status, 'completed');
@@ -212,7 +212,7 @@ test('silent main database replacement invalidates the reader before returning s
   f.store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); f.closeWriter();
   fs.copyFileSync(f.path, `${f.path}.replacement`); fs.renameSync(`${f.path}.replacement`, f.path);
   assert.throws(() => observer.readTicket('one'), { code: 'WATCH_REOPEN_REQUIRED' });
-  assert.equal(registrations[0].emitter.closed, true);
+  assert.equal(registrations.every(r => r.emitter.closed), true);
   assert.throws(() => observer.assertCurrent(), { code: 'WATCH_REOPEN_REQUIRED' });
   observer.close();
   const replacement = f.observer(); assert.equal(replacement.readTicket('one').status, 'queued');
@@ -260,13 +260,14 @@ test('observer rejects identity changes during a read, including after the SQLit
 test('watch errors remain explicit and closing cancels queued callbacks', async t => {
   const registrations = mockWatch(t), f = fixture(t); f.ticket(); const observer = f.observer();
   const errors = []; let calls = 0;
+  const dirWatchers = () => registrations.filter(r => r.target === f.directory);
   observer.watchChanges(() => { calls++; }, { onError: error => errors.push(error.code) });
-  registrations[0].emitter.emit('error', new Error('Lost native watcher'));
-  assert.deepEqual(errors, ['WATCH_FAILED']); assert.equal(registrations[0].emitter.closed, true);
+  dirWatchers()[0].emitter.emit('error', new Error('Lost native watcher'));
+  assert.deepEqual(errors, ['WATCH_FAILED']); assert.equal(registrations.every(r => r.emitter.closed), true);
   assert.equal(observer.readTicket('one').status, 'queued');
   observer.watchChanges(() => { calls++; });
-  registrations[1].listener('change', 'state.sqlite-wal'); observer.close();
-  await delay(40); assert.equal(calls, 0); assert.equal(registrations[1].emitter.closed, true);
+  dirWatchers()[1].listener('change', 'state.sqlite-wal'); observer.close();
+  await delay(40); assert.equal(calls, 0); assert.equal(registrations.every(r => r.emitter.closed), true);
 });
 
 test('schema 16 explicit-routing state remains readable and host-reference reconciliation is read-only',t=>{

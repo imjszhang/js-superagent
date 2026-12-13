@@ -92,7 +92,7 @@ test('registered Harness executes a local ticket, pins version and workspace, an
   assert.equal(settings.execution.adapterVersion, '1');
   assert.throws(() => agent.getConfig(), /getConfigV2/);
   const store = new Store(join(stateDir(root), 'state.sqlite'));
-  assert.equal(Number(store.db.prepare('PRAGMA user_version').get().user_version), 9); store.close();
+  assert.equal(Number(store.db.prepare('PRAGMA user_version').get().user_version), 18); store.close();
   const ticket = agent.submit({ text: 'Inspect the local fixture' });
   await agent.runNext();
   const binding = agent.sessionStatus(ticket.id).harnessBinding;
@@ -172,6 +172,7 @@ test('invalid or stale Harness settings never migrate an otherwise legacy databa
   const store = new Store(join(stateDir(root), 'state.sqlite'));
   t.after(async () => { store.close(); await agent.stop(); agent.close(); rmSync(root, { recursive: true, force: true }); });
   const schema = () => Number(store.db.prepare('PRAGMA user_version').get().user_version);
+  store.db.exec('PRAGMA user_version = 2');
   assert.equal(schema(), 2);
   assert.throws(() => agent.configureExecutor({ driver: 'fixture' }, { expectedRevision: 1 }), /revision conflict/);
   assert.equal(schema(), 2);

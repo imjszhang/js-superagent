@@ -108,6 +108,8 @@ test('machine execution capacity serializes independent projects without droppin
 test('legacy state requires explicit adoption before execution',async t=>{
   const f=fixture(t),a=f.open(f.project('legacy'));
   unlinkSync(join(stateDir(a.projectRoot), 'instance.json'));
+  const legacyStore=new Store(join(stateDir(a.projectRoot), 'state.sqlite'));
+  try { legacyStore.deleteMeta('instance:identity'); legacyStore.db.exec('PRAGMA user_version=9'); } finally { legacyStore.close(); }
   a.submit({text:'legacy local work'});
   await assert.rejects(a.runNext(),error=>error.code==='PROJECT_IDENTITY_ADOPTION_REQUIRED');
   assert.equal(a.upgradeRuntime().schemaVersion,18);

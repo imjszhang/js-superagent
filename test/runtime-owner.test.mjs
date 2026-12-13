@@ -37,7 +37,7 @@ test('database maintenance shares stable identity recovery and never converts fo
  assert.equal(inspectDatabase(path).owners[0].state,'alive');
  await assert.rejects(createDatabaseBackup({path,assertStopped:()=>true}),/live or unverifiable/);
  store.setMeta('coordinator:owner',exited());assert.equal(inspectDatabase(path).owners[0].state,'dead');
- const backup=await createDatabaseBackup({path,assertStopped:()=>true});assert.equal(backup.schemaVersion,2);
+ const backup=await createDatabaseBackup({path,assertStopped:()=>true});assert.equal(backup.schemaVersion,18);
  store.setMeta('coordinator:owner',{...exited(),machineId:`sha256:${'f'.repeat(64)}`});
  assert.equal(inspectDatabase(path).owners[0].state,'unknown');
  await assert.rejects(createDatabaseBackup({path,assertStopped:()=>true}),/live or unverifiable/);

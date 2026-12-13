@@ -42,7 +42,9 @@ test('schema 12 upgrades with a preserved backup and old dispatchers leave Worke
   // Seed a v0.11-compatible pending request, then freeze its schema before the upgrade.
   const seed = new Store(path);
   seed.db.exec('PRAGMA user_version=12');
-  seed.db.exec('DELETE FROM schema_migrations WHERE to_version>=13');
+  if (seed.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get()) {
+    seed.db.exec('DELETE FROM schema_migrations WHERE to_version>=13');
+  }
   seed.setMeta('runtime:minimum-version', '0.11.0-alpha.0');
   seed.setMeta('upgrade:preserved', { revision: 1, original: 'pre-upgrade state' }); seed.close();
   oldStore = new Store(path); const oldEffects = new Effects(oldStore);

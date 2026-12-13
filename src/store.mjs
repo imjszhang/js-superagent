@@ -49,12 +49,15 @@ function backupLegacy(db, path) {
   }
 }
 
+export const CURRENT_SCHEMA_VERSION = 18;
+export const CURRENT_MINIMUM_VERSION = '0.18.0-alpha.0';
+
 /** SQLite repositories and shared transaction boundary for domain state and effects. */
 export class Store {
   #depth = 0;
   #savepoint = 0;
   #commitCallbacks = [];
-  constructor(path, { beforeWrite, readOnly = false, onAfterCommitError } = {}) {
+  constructor(path, { beforeWrite, readOnly = false, onAfterCommitError, initialIdentity } = {}) {
     if (onAfterCommitError !== undefined && typeof onAfterCommitError !== 'function') throw new TypeError('onAfterCommitError must be a function');
     this.path = path; this.beforeWrite = beforeWrite; this.readOnly = readOnly; this.onAfterCommitError = onAfterCommitError;
     if (!readOnly) assertDatabaseAvailable(path);
@@ -62,7 +65,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA busy_timeout = 5000');
       const version = Number(this.db.prepare('PRAGMA user_version').get().user_version);
-      if (version > 18) throw new Error(`Unsupported state schema: ${version}`);
+      if (version > CURRENT_SCHEMA_VERSION) throw new Error(`Unsupported state schema: ${version}`);
       // A v1 process must still be able to open its database and cancel work after refusal.
       // Do this before changing the schema or creating a migration backup.
       if (version === 1 && !readOnly) {
@@ -77,6 +80,9 @@ export class Store {
       if (version === 1 && path !== ':memory:' && !readOnly) backupLegacy(this.db, path);
       if (!readOnly) this.db.exec('PRAGMA journal_mode = WAL');
       if (!readOnly) this.atomic(() => {
+        const currentVersion = Number(this.db.prepare('PRAGMA user_version').get().user_version);
+        if (currentVersion > CURRENT_SCHEMA_VERSION) throw new Error(`Unsupported state schema: ${currentVersion}`);
+        const fresh = currentVersion === 0 && Number(this.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").get().n) === 0;
         this.db.exec(`CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS effects (
@@ -95,7 +101,15 @@ export class Store {
           CREATE INDEX IF NOT EXISTS domain_tickets_open ON domain_tickets((${TICKET_OPEN}));
           CREATE INDEX IF NOT EXISTS domain_tickets_active ON domain_tickets((${TICKET_ACTIVE}));
           CREATE INDEX IF NOT EXISTS domain_decisions_thread ON domain_decisions(json_extract(data, '$.threadKey'));`);
-        this.db.exec(`PRAGMA user_version = ${Math.max(2, version)}`);
+        if (fresh) {
+          this.db.prepare('INSERT OR IGNORE INTO kv(key, data) VALUES (?, ?)').run('runtime:minimum-version', JSON.stringify(CURRENT_MINIMUM_VERSION));
+          if (initialIdentity?.instanceId && initialIdentity?.stateId) {
+            this.db.prepare('INSERT OR IGNORE INTO kv(key, data) VALUES (?, ?)').run('instance:identity', JSON.stringify({ instanceId: initialIdentity.instanceId, stateId: initialIdentity.stateId }));
+          }
+          this.db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
+        } else if (currentVersion < 2) {
+          this.db.exec('PRAGMA user_version = 2');
+        }
       });
       this.triggers = {
         get: id => this.#get('triggers', id), save: value => this.#save('triggers', value.id, value),
@@ -124,7 +138,7 @@ export class Store {
   assertWritable() {
     if (this.readOnly) throw Object.assign(new Error('Project identity requires explicit relocation or reinitialization; state is read-only'), { code: 'PROJECT_IDENTITY_CONFLICT' });
     const version = Number(this.db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 18) throw new Error(`Unsupported state schema: ${version}`);
+    if (version > CURRENT_SCHEMA_VERSION) throw new Error(`Unsupported state schema: ${version}`);
     assertDatabaseAvailable(this.path); this.beforeWrite?.();
   }
   atomic(fn) {
