@@ -31,11 +31,14 @@ export const workerReportSchema = { type: 'object', additionalProperties: false,
   } };
 function nonempty(value, name) { if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error(`${name} must be non-empty text`); return value; }
 const jobTools = [
-  { type: 'function', name: 'js_superagent_job_start', description: 'Start one managed background command or child agent using a trusted profile ID from the current job profile catalog. Command profiles take only profileId; text and paths are rejected for them. For child agent profiles, text is optional; omitting it uses the trusted profile instruction, and explicit text and paths can only narrow that instruction. Commands, credentials and broader permissions cannot be supplied. Returns a job ID; inspect or wait before declaring completion.',
+  { type: 'function', name: 'js_superagent_job_start', description: 'Start one managed background command or child agent using a trusted profile ID from the current job profile catalog. Command profiles take only profileId; text and paths are rejected for them. For child agent profiles, text is optional; omitting it uses the trusted profile instruction, and explicit text and paths can only narrow that instruction. Commands, credentials and broader permissions cannot be supplied. Returns a job object with id and jobId; inspect with js_superagent_job_status, list owned jobs with js_superagent_job_list, or wait before declaring completion.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['profileId'], properties: { profileId: { type: 'string' }, text: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } } } } },
   ...['status', 'wait', 'cancel'].map(action => ({ type: 'function', name: `js_superagent_job_${action}`,
     description: action === 'wait' ? 'Wait for a managed job to settle, releasing the parent scheduling slot while waiting. Returns bounded results; never treats a tool receipt as job completion.' : action === 'cancel' ? 'Cancel a job owned by this parent assignment and wait for owned processes to exit.' : 'Read bounded status of a managed job owned by this parent assignment.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['jobId'], properties: { jobId: { type: 'string' } } } })),
+  { type: 'function', name: 'js_superagent_job_list',
+    description: 'List managed jobs owned by this parent assignment, returning each job ID (id and jobId), profileId, status and bounded summary.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
   ...['message', 'resume'].map(action => ({ type: 'function', name: `js_superagent_job_${action}`,
     description: 'Send a scoped follow-up to the same owned child task, session and workspace. message queues behind its current turn; resume requires a settled child. A reply cannot broaden its original scope. Never recreate an interrupted or unknown child.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['jobId', 'text'], properties: { jobId: { type: 'string' }, text: { type: 'string' } } } })),
@@ -48,9 +51,15 @@ function jobCatalog(input) {
     return { id: profile.id, kind: profile.kind, description: profile.description, ...(profile.preview === true ? { preview: true } : {}) };
   });
 }
+function toolReply(params, payload, success = true) {
+  if (params?.supportedResultFormat === 'structuredContent') {
+    return { structuredContent: payload, success };
+  }
+  return { contentItems: [{ type: 'inputText', text: JSON.stringify(payload) }], success };
+}
 function jobView(record) {
   const clip = value => typeof value === 'string' ? value.slice(0, 4000).replace(/\b(?:gh[pousr]_[A-Za-z\d_]+|github_pat_[A-Za-z\d_]+|sk-[A-Za-z\d_-]{12,})\b/g, '[redacted]') : undefined;
-  return { id: record.id, kind: record.kind, profileId: record.profileId, status: record.status, createdAt: record.createdAt, deadlineAt: record.deadlineAt, endedAt: record.endedAt,
+  return { id: record.id, jobId: record.id, kind: record.kind, profileId: record.profileId, status: record.status, createdAt: record.createdAt, deadlineAt: record.deadlineAt, endedAt: record.endedAt,
     ...(record.report ? { report: { state: record.report.state, summary: clip(record.report.summary), attention: record.report.attention ? { question: clip(record.report.attention.question) } : null, artifacts: record.report.artifacts?.filter(path => typeof path === 'string' && !/^(?:\/|[A-Za-z]:)|(?:^|\/)\.\.(?:\/|$)/.test(path)).slice(0, 30) } } : {}),
     ...(record.kind === 'agent' ? { turn: record.turn, maxTurns: record.maxTurns, messages: record.messages?.map(item => ({id:item.id,status:item.status,runId:item.runId})) } : {}),
     ...(record.result ? { execution: { status: record.result.status, exitCode: record.result.exitCode, logTruncated: record.result.logTruncated } } : {}),
@@ -223,12 +232,19 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
               result = await agentTools.call({ callId: params.callId, name: params.tool, arguments: args, sessionId: state.threadId, turnId: state.turnId });
               await input.recordHostTool?.({ callId: params.callId, name: params.tool, arguments: args, result, sessionId: state.threadId, turnId: state.turnId });
               if (failure || state.completed || input.signal?.aborted) throw new Error('The parent turn is no longer active');
-              return { contentItems: [{ type: 'inputText', text: JSON.stringify(result) }], success: true };
+              return toolReply(params, result, true);
             }
             if (!enableManagedJobs) throw new Error('Managed job tools are not enabled');
             if (params.tool === 'js_superagent_job_start') {
               if (Object.keys(args).some(key => !['profileId', 'text', 'paths'].includes(key)) || !catalog.some(item => item.id === args.profileId)) throw new Error('Unknown or invalid trusted job profile');
               const handle = input.jobs.launch(args, { requestId: params.callId }); result = input.jobs.get(handle.id);
+            } else if (params.tool === 'js_superagent_job_list') {
+              if (Object.keys(args).length > 0) throw new Error('Invalid js_superagent_job_list arguments: expected empty object');
+              const jobs = input.jobs.list().slice(0, 50).map(jobView);
+              const projected = { jobs }, value = JSON.stringify(projected);
+              if (Buffer.byteLength(value) > 16_000) throw new Error('Job result exceeds tool output budget');
+              await input.recordHostTool?.({ callId: params.callId, name: params.tool, arguments: args, result: projected, sessionId: state.threadId, turnId: state.turnId });
+              return toolReply(params, projected, true);
             } else if (['js_superagent_job_message', 'js_superagent_job_resume'].includes(params.tool)) {
               const action = params.tool.endsWith('_resume') ? 'resume' : 'message';
               if (Object.keys(args).some(key => !['jobId','text'].includes(key)) || !ID.test(args.jobId ?? '') || typeof input.jobs[action] !== 'function') throw new Error('Child follow-up is unavailable');
@@ -251,7 +267,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
             const projected = jobView(result), value = JSON.stringify(projected);
             if (Buffer.byteLength(value) > 16_000) throw new Error('Job result exceeds tool output budget');
             await input.recordHostTool?.({ callId: params.callId, name: params.tool, arguments: args, result: projected, sessionId: state.threadId, turnId: state.turnId });
-            return { contentItems: [{ type: 'inputText', text: value }], success: true };
+            return toolReply(params, projected, true);
           } catch (cause) {
             const detail = String(cause?.message ?? cause);
             const typed = jobRejection(cause);
@@ -264,7 +280,7 @@ function createRoleDriver({ executable = 'codex', model, prompt: rolePrompt, tim
               : category === 'unknown-identity' ? 'Use only IDs from the current trusted profile catalog or scoped context.'
                 : category === 'budget-or-capacity' ? 'Inspect or wait for existing work; do not start additional work beyond the configured budget.'
                   : category === 'scope' ? 'Keep requested paths and actions within this assignment scope.' : 'Inspect available capabilities or report the blocker to the host.');
-            return { contentItems: [{ type: 'inputText', text: JSON.stringify({ error: 'Host tool request was rejected; stay within this active assignment and its available capabilities.', category, hint }) }], success: false };
+            return toolReply(params, { error: 'Host tool request was rejected; stay within this active assignment and its available capabilities.', category, hint }, false);
           }
         });
         if (!previous) { toolCalls.set(params.callId, { signature, task }); pendingTools.add(task); task.finally(() => pendingTools.delete(task)); }

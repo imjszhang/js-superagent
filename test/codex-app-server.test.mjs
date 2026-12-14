@@ -289,12 +289,63 @@ test('model tool requests stay within the active turn and trusted profiles, with
   const calls = readFileSync(join(f.projectRoot, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(calls.find(item => item.method === 'initialize').params.capabilities.experimentalApi, true);
   assert.deepEqual(calls.find(item => item.method === 'thread/start').params.dynamicTools.map(tool => tool.name),
-    ['start', 'status', 'wait', 'cancel', 'message', 'resume'].map(action => `js_superagent_job_${action}`));
+    ['start', 'status', 'wait', 'cancel', 'list', 'message', 'resume'].map(action => `js_superagent_job_${action}`));
+  const startReply = JSON.parse(calls.find(item => item.id === 100 && item.result).result.contentItems[0].text);
+  assert.equal(startReply.id, 'job-1');
+  assert.equal(startReply.jobId, 'job-1');
   assert.equal(calls.find(item => item.id === 100 && item.result)?.result.success, true);
   assert.equal(calls.find(item => item.id === 101 && item.result)?.result.success, true);
   assert.equal(calls.find(item => item.id === 102 && item.error)?.error.code, -32602);
   for (const id of [103, 104]) assert.equal(calls.find(item => item.id === id && item.result)?.result.success, false);
   assert.doesNotMatch(JSON.stringify(calls.find(item => item.id === 100 && item.result)), /private-command|\/private\/secret/);
+});
+
+test('managed job tools return structuredContent when requested and support js_superagent_job_list', async t => {
+  const f = setup(t, { finishDelay: 300, start: `
+ const call=(id,callId,tool,args,fmt='structuredContent')=>send({id,method:'item/tool/call',params:{threadId,turnId,callId,namespace:null,tool,arguments:args,...(fmt?{supportedResultFormat:fmt}:{})}});
+ call(300,'start-s','js_superagent_job_start',{profileId:'check'});
+ call(301,'list-s','js_superagent_job_list',{});
+ call(302,'list-bad','js_superagent_job_list',{extra:true});
+ call(303,'list-legacy','js_superagent_job_list',{},null);
+ ` });
+  const record = { id: 'job-structured-1', kind: 'command', profileId: 'check', status: 'completed' };
+  const jobs = {
+    launch() { return { id: record.id, done: Promise.resolve(record) }; },
+    get: () => record,
+    list: () => [record],
+    async wait() { return record; },
+    async cancel() { return record; },
+    async close() {},
+  };
+  await f.driver({ enableManagedJobs: true }).run({
+    ...f.input,
+    jobs,
+    jobProfiles: [{ id: 'check', kind: 'command', description: 'Run check' }],
+  });
+  const calls = readFileSync(join(f.projectRoot, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+
+  const startRes = calls.find(item => item.id === 300 && item.result).result;
+  assert.equal(startRes.success, true);
+  assert.equal(startRes.contentItems, undefined);
+  assert.equal(startRes.structuredContent.id, 'job-structured-1');
+  assert.equal(startRes.structuredContent.jobId, 'job-structured-1');
+
+  const listRes = calls.find(item => item.id === 301 && item.result).result;
+  assert.equal(listRes.success, true);
+  assert.equal(listRes.contentItems, undefined);
+  assert.equal(listRes.structuredContent.jobs.length, 1);
+  assert.equal(listRes.structuredContent.jobs[0].id, 'job-structured-1');
+  assert.equal(listRes.structuredContent.jobs[0].jobId, 'job-structured-1');
+
+  const badRes = calls.find(item => item.id === 302 && item.result).result;
+  assert.equal(badRes.success, false);
+  assert.equal(badRes.contentItems, undefined);
+  assert.equal(badRes.structuredContent.category, 'invalid-arguments');
+
+  const legacyRes = calls.find(item => item.id === 303 && item.result).result;
+  assert.equal(legacyRes.success, true);
+  assert.equal(legacyRes.structuredContent, undefined);
+  assert.equal(JSON.parse(legacyRes.contentItems[0].text).jobs[0].jobId, 'job-structured-1');
 });
 
 test('reporting ready with unfinished managed jobs fails and closes their manager', async t => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0-alpha.8 — 2026-12-14
+
+- Honor `supportedResultFormat: "structuredContent"` on Codex App Server dynamic tool call responses in `src/drivers/codex-app-server.mjs` (`toolReply`), returning structured JSON objects when requested by newer Codex CLI runtimes (e.g. `codex-cli 0.177.x` JS `exec` tool orchestrator) while preserving legacy `contentItems` (`inputText`) serialization when omitted.
+- Include `jobId` alongside `id` in managed job tool payloads (`jobView`) so callers reading `result.jobId` or `result.id` receive the job identifier consistently.
+- Add read-only `js_superagent_job_list` dynamic tool returning up to 50 managed job views for recovery/inspection without starting duplicate jobs, rejecting unexpected arguments with `category: "invalid-arguments"`.
+
 ## 0.18.0-alpha.7 — 2026-12-13
 
 - Initialize brand-new project SQLite databases directly at schema 18 (`PRAGMA user_version = 18`) with `runtime:minimum-version` (`0.18.0-alpha.0`) and bound `instance:identity` written atomically during `init` and `project reinitialize`, so read-only project observation (`openProjectObserver`), `setup check`, and downstream tooling succeed immediately after fresh `init` without requiring `upgrade`.
