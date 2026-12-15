@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0-alpha.9 — 2026-12-15
+
+- Harden native process birth inspection in `src/process-identity.mjs` (`nativeBirth`) by fast-pathing kernel `ESRCH` via `process.kill(pid, 0)`, increasing `ps` timeout from `1500ms` to `5000ms`, and retrying once on `ETIMEDOUT` so heavy host CPU load does not misclassify live or exited processes as `unknown`.
+- Guard `registerChildOwner` in `src/runtime-owner.mjs` so redundant child process registrations that hit a transient `unknown: true` probe preserve an already-recorded valid non-dead guardian identity for the same PID instead of appending a permanent `unknown: true` lock-holding entry, while keeping fail-closed behavior on PID reuse after a dead prior incarnation.
+
 ## 0.18.0-alpha.8 — 2026-12-14
 
 - Honor `supportedResultFormat: "structuredContent"` on Codex App Server dynamic tool call responses in `src/drivers/codex-app-server.mjs` (`toolReply`), returning structured JSON objects when requested by newer Codex CLI runtimes (e.g. `codex-cli 0.177.x` JS `exec` tool orchestrator) while preserving legacy `contentItems` (`inputText`) serialization when omitted.

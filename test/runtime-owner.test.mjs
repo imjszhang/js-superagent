@@ -54,3 +54,13 @@ test('guardian registration retains a new process incarnation when its PID appea
  guardians[1]={...current,host:'renamed'};
  registerChildOwner(guardians,process.pid);assert.equal(guardians.length,2);
 });
+test('guardian registration preserves an existing live identity on transient unknown capture while failing closed on PID reuse',()=>{
+ const live=runtimeOwner(),guardians=[live];
+ const kept=registerChildOwner(guardians,process.pid,{capture:pid=>({pid,host:'test',unknown:true})});
+ assert.equal(kept,live);assert.equal(guardians.length,1);
+ const prior={...runtimeOwner(),birth:'previous-incarnation'},reuse=[prior];
+ const unknown=registerChildOwner(reuse,process.pid,{capture:pid=>({pid,host:'test',unknown:true})});
+ assert.equal(unknown.unknown,true);assert.equal(reuse.length,2);
+ const deduped=registerChildOwner(reuse,process.pid,{capture:pid=>({pid,host:'test',unknown:true})});
+ assert.equal(deduped,unknown);assert.equal(reuse.length,2);
+});

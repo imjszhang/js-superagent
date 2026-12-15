@@ -17,11 +17,19 @@ export function sameBoot(recorded, current) {
 }
 
 function nativeBirth(pid) {
-  try {
-    const value = execFileSync('ps', ['-p', String(pid), '-o', 'stat=', '-o', 'lstart='], { encoding: 'utf8', timeout: 1500, maxBuffer: 1024 }).trim();
-    if (!value || value.startsWith('Z')) return null;
-    return value.split(/\s+/).slice(1).join(' ');
-  } catch (error) { return error.status === 1 ? null : undefined; }
+  try { process.kill(pid, 0); } catch (error) { if (error?.code === 'ESRCH') return null; }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const value = execFileSync('ps', ['-p', String(pid), '-o', 'stat=', '-o', 'lstart='], { encoding: 'utf8', timeout: 5000, maxBuffer: 1024 }).trim();
+      if (!value || value.startsWith('Z')) return null;
+      return value.split(/\s+/).slice(1).join(' ');
+    } catch (error) {
+      if (error?.status === 1) return null;
+      if (error?.code === 'ETIMEDOUT' && attempt === 0) continue;
+      return undefined;
+    }
+  }
+  return undefined;
 }
 const command = (file, args) => execFileSync(file, args, { encoding: 'utf8', timeout: 1500, maxBuffer: 64 * 1024 }).trim();
 export function readNativeMachineId(platform = process.platform, read = readFileSync, run = command) {
