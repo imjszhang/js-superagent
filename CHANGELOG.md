@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0-alpha.10 — 2026-12-15
+
+- Adapt the `dsh-sdk` native profile and version ladder in `src/drivers/dsh.mjs` and `src/drivers/dsh-versions.mjs` for `@deepseek-ai/dsh@0.3.0-rc.2` while preserving backward compatibility with earlier supported `0.2.x` releases (#46).
+- Deduplicate `{ pid, host, unknown: true }` fallback guardians across `registerChildOwner`, `addGuardianOwner`, coordinator/slot registrations, and `runVerification` persistence callbacks (`src/runtime-owner.mjs`, `src/runtime/jobs.mjs`, `src/index.mjs`, `src/runtime/machine-guard.mjs`) so transient capture failures or terminal `persist()` calls never accumulate duplicate lock-holding entries (#47).
+- Add bounded local `ESRCH` recovery in `inspectRuntimeOwner` and `src/machine-coordination.mjs` guardian checks so stale local `{ pid, host, unknown: true }` entries whose PID is proven absent by kernel `ESRCH` recover cleanly on settle and startup, while keeping live/reused PIDs, `EPERM`, remote hosts, and malformed modern identities strictly fail-closed (#47).
+
 ## 0.18.0-alpha.9 — 2026-12-15
 
 - Harden native process birth inspection in `src/process-identity.mjs` (`nativeBirth`) by fast-pathing kernel `ESRCH` via `process.kill(pid, 0)`, increasing `ps` timeout from `1500ms` to `5000ms`, and retrying once on `ETIMEDOUT` so heavy host CPU load does not misclassify live or exited processes as `unknown`.
