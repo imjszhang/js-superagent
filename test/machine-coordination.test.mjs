@@ -2,7 +2,8 @@ import { projectStateDirectory as stateDir } from '../src/state-paths.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, cpSync, writeFileSync, readFileSync, symlinkSync, realpathSync, renameSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createMachineCoordinator, listenAddressesOverlap, sameBoot, inspectProcessOwner, currentProcessIdentity } from '../src/machine-coordination.mjs';
 import { ensureProjectIdentity, inspectProjectIdentity, assertProjectIdentity, assertLegacyProjectRoot, writeRelocatedProjectIdentity } from '../src/project-identity.mjs';
@@ -260,4 +261,38 @@ test('renamed live machine lease is retained; renamed prior-boot lease is reclai
   const original=make(old);t.after(()=>original.close());original.register();original.acquireLease();
   const sameBoot=make(renamed);t.after(()=>sameBoot.close());assert.throws(()=>sameBoot.acquireLease());
   const afterBoot=make(rebooted);t.after(()=>afterBoot.close());assert.doesNotThrow(()=>afterBoot.acquireLease());
+});
+
+test('machine lease and slot guardians recover stale local ESRCH unknown entries while failing closed on live or remote unknowns', t => {
+  const f = fixture(t), currentHost = hostname();
+  const exitedChild = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  assert.equal(exitedChild.status, 0);
+  const deadPid = exitedChild.pid;
+  const deadOwner = { ...currentProcessIdentity(), bootSessionId: '11111111-1111-4111-8111-111111111111' };
+  const makeReal = (projectRoot, projectId, processIdentity = currentProcessIdentity) =>
+    createMachineCoordinator({ projectRoot, projectId }, { directory: f.directory, processIdentity });
+  const root = join(f.base, 'unknown-guardians');
+  mkdirSync(root, { recursive: true });
+  // Seed a dead runtime lease carrying stale duplicate local unknown:true guardians (ESRCH).
+  const stale = makeReal(root, 'unknown-guardians', () => deadOwner);
+  stale.register();
+  const deadUnknown = { pid: deadPid, host: currentHost, unknown: true };
+  stale.acquireLease('runtime', { guardians: [deadUnknown, deadUnknown, deadUnknown] });
+  const fresh = makeReal(root, 'unknown-guardians');
+  const recovered = fresh.acquireLease('runtime');
+  assert.ok(recovered.epoch >= 2);
+  // Alive PID as unknown:true fails closed on releaseLease and maintenance.
+  fresh.heartbeat(recovered, { guardians: [{ pid: process.pid, host: currentHost, unknown: true }] });
+  assert.throws(() => fresh.releaseLease(recovered), { code: 'PROJECT_GUARDIANS_ACTIVE' });
+  // Remote-host unknown:true for a locally absent PID also fails closed.
+  fresh.heartbeat(recovered, { guardians: [{ pid: deadPid, host: 'remote-host.invalid', unknown: true }] });
+  assert.throws(() => fresh.releaseLease(recovered), { code: 'PROJECT_GUARDIANS_ACTIVE' });
+  // Once only local ESRCH unknown guardians remain, releaseLease succeeds cleanly.
+  fresh.heartbeat(recovered, { guardians: [deadUnknown, deadUnknown] });
+  assert.equal(fresh.releaseLease(recovered), true);
+  // Dead lease with live or remote unknown guardian blocks takeover with PROJECT_LEASE_BUSY and maintenance with PROJECT_EXECUTION_ACTIVE.
+  const blocked = makeReal(root, 'unknown-guardians', () => deadOwner);
+  blocked.acquireLease('runtime', { guardians: [{ pid: process.pid, host: currentHost, unknown: true }] });
+  assert.throws(() => fresh.acquireLease('runtime'), { code: 'PROJECT_LEASE_BUSY' });
+  assert.throws(() => fresh.acquireMaintenance(), { code: 'PROJECT_EXECUTION_ACTIVE' });
 });

@@ -1,7 +1,7 @@
 import { createExecutionBudget, EXECUTION_COMPLETED, EXECUTION_CONTINUING, EXECUTION_TIMEOUT_MS, EXECUTION_SCOPE } from './execution-budget.mjs';
 import { createMachineCoordinator } from '../machine-coordination.mjs';
 import { inspectProjectIdentity, assertProjectIdentity, assertLegacyProjectRoot } from '../project-identity.mjs';
-import { childOwner } from '../runtime-owner.mjs';
+import { registerChildOwner } from '../runtime-owner.mjs';
 import { randomUUID } from 'node:crypto';
 
 // Internal injection for isolated tests and sibling lanes, not a user configuration escape hatch.
@@ -200,7 +200,7 @@ export class RuntimeMachineGuard {
         [EXECUTION_COMPLETED]: at => { executionBudget.complete(at); scope?.completeExecution(); input[EXECUTION_COMPLETED]?.(at); },
         [EXECUTION_CONTINUING]: () => { executionBudget.resume(); scope?.resumeExecution(); input[EXECUTION_CONTINUING]?.(); }, registerProcess: pid => {
         this.assert(); const result = registerProcess?.(pid);
-        const owner = childOwner(pid); if (owner !== null) guardians.push(owner);
+        registerChildOwner(guardians, pid);
         const slot=this.slots.get(key);if(slot)this.coordinator.heartbeatSlot(slot,{guardians});
         this.heartbeat(); return result;
       } });
