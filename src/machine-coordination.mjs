@@ -6,6 +6,7 @@ import { join, resolve, sep, dirname, basename, isAbsolute } from 'node:path';
 import { ensureProjectIdentity, assertProjectIdentity, inspectProjectIdentity, bindProjectMachineIdentity, coordinationError } from './project-identity.mjs';
 import { projectStateDirectory } from './state-paths.mjs';
 import { currentProcessIdentity, inspectProcessOwner } from './process-identity.mjs';
+import { inspectRuntimeOwner } from './runtime-owner.mjs';
 export { currentProcessIdentity, captureProcessIdentity, inspectProcessOwner, sameBoot } from './process-identity.mjs';
 
 const PROTOCOL = 1;
@@ -48,6 +49,7 @@ export function createMachineCoordinator(options = {}, dependencies = {}) {
   const projectRoot = options.projectRoot ? realpathSync(options.projectRoot) : null, projectId = options.projectId;
   const directory = resolve(dependencies.directory ?? defaultMachineDirectory()), path = join(directory, 'coordination.sqlite'), registryPath = join(directory, 'registry.json');
   const now = dependencies.now ?? Date.now, ownerState = dependencies.ownerState ?? inspectProcessOwner;
+  const guardianState = dependencies.ownerState ?? inspectRuntimeOwner;
   const processIdentity = () => typeof dependencies.processIdentity === 'function' ? dependencies.processIdentity() : dependencies.processIdentity ?? currentProcessIdentity();
   const ownerToken = randomUUID(); let identity, maintenanceContext;
   function safeFile(file, directoryOnly = false) {
@@ -129,8 +131,8 @@ export function createMachineCoordinator(options = {}, dependencies = {}) {
     return current;
   }
   function leaseRow(db, kind = 'runtime') { return db?.prepare('SELECT * FROM leases WHERE instance_id=? AND kind=?').get(local().instanceId, kind); }
-  const ownerExited = row => ownerState(parse(row.owner)) === 'dead' && parse(row.guardians).every(owner => ownerState(owner) === 'dead');
-  const guardiansExited = row => parse(row.guardians).every(owner => ownerState(owner) === 'dead');
+  const ownerExited = row => ownerState(parse(row.owner)) === 'dead' && parse(row.guardians).every(owner => guardianState(owner) === 'dead');
+  const guardiansExited = row => parse(row.guardians).every(owner => guardianState(owner) === 'dead');
   function executionRoots(extra = []) { return [...new Set([projectRoot, maintenanceContext?.registeredRoot, maintenanceContext?.originalRoot, ...extra].filter(Boolean))]; }
   function overlappingProjects(db, roots = executionRoots(), instanceId) {
     if (!db || !projectRoot) return [];
@@ -141,7 +143,7 @@ export function createMachineCoordinator(options = {}, dependencies = {}) {
       // Maintenance keeps both the old and new roots fenced until completion.
       const relevant = row => roots.some(root => [project.root, ...(parse(row.owner).projectRoots ?? [])].some(other => typeof other === 'string' && rootsOverlap(root, other)));
       const registeredOverlap = roots.some(root => rootsOverlap(root, project.root));
-      const facts = row => ({ kind: row.kind, ...(row.key ? { key: row.key } : {}), ownerState: ownerState(parse(row.owner)), guardianStates: parse(row.guardians).map(ownerState) });
+      const facts = row => ({ kind: row.kind, ...(row.key ? { key: row.key } : {}), ownerState: ownerState(parse(row.owner)), guardianStates: parse(row.guardians).map(guardianState) });
       const leaseOwners = leases.filter(relevant).filter(row => !ownerExited(row)).map(facts);
       const slotOwners = (registeredOverlap ? db.prepare('SELECT * FROM slots WHERE instance_id=?').all(project.instance_id) : []).filter(row => !ownerExited(row)).map(facts);
       if (!registeredOverlap && !leaseOwners.length) continue;

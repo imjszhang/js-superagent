@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { spawn, execFileSync } from 'node:child_process';
-import { createProjectAgent } from './helpers/runtime-fixture.mjs';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { Store } from '../src/store.mjs';
+import { projectStateDirectory } from '../src/state-paths.mjs';
+import { runtimeOwner } from '../src/runtime-owner.mjs';
+import { createMachineCoordinator } from '../src/machine-coordination.mjs';
+import { createProjectAgent, isolatedMachineDirectory } from './helpers/runtime-fixture.mjs';
 import { fakeCodexIsolationPrelude } from './helpers/codex-isolation-fixture.mjs';
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -198,4 +202,123 @@ await input.jobs.wait(handle.id);return{status:'completed',summary:'Done'};
     assert.equal(reopened.get(ticket.id).status, 'interrupted'); assert.equal(await reopened.runNext(), null);
     assert.equal(reopened.schedulerStatus().active.length, 0);
   } finally { reopened.close(); }
+});
+
+test('runtime settles and recovers startup when stale local ESRCH unknown guardians exist while staying fail-closed for live or remote unknowns', { timeout: 15_000 }, async t => {
+  const exited = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  assert.equal(exited.status, 0);
+  const deadPid = exited.pid, currentHost = hostname();
+  const deadOwner = { ...runtimeOwner(), bootSessionId: '11111111-1111-4111-8111-111111111111' };
+  const deadGuardian = { ...deadOwner, pid: deadPid, host: currentHost };
+  const deadUnknown = { pid: deadPid, host: currentHost, unknown: true };
+
+  // 1. Settle recovery: stale local ESRCH unknown:true entries in execution.guardians must NOT hold delivery.
+  {
+    const projectRoot = realpathSync(mkdtempSync(join(tmpdir(), 'js-superagent-settle-unknown-')));
+    writeFileSync(join(projectRoot, 'example.txt'), 'unchanged\n');
+    const dbPath = join(projectStateDirectory(projectRoot), 'state.sqlite');
+    const runtime = createProjectAgent({ projectRoot, workspace: 'copy', driver: { async run() {
+      const store = new Store(dbPath);
+      try {
+        const exec = store.getMeta('execution');
+        exec.guardians = [...(exec.guardians ?? []), deadGuardian, deadUnknown, deadUnknown, deadUnknown];
+        store.setMeta('execution', exec);
+      } finally { store.close(); }
+      return { status: 'completed', summary: 'Settled with stale local ESRCH unknown guardians' };
+    } } }).init();
+    t.after(async () => { await runtime.stop(); runtime.close(); rmSync(projectRoot, { recursive: true, force: true }); });
+    const ticket = runtime.submit({ text: 'Settle with stale unknown guardians' });
+    const settled = await runtime.runNext();
+    assert.equal(settled.id, ticket.id);
+    assert.equal(settled.status, 'completed');
+  }
+
+  // 2. Settle fail-closed: live PID or remote-host unknown:true in execution.guardians MUST hold execution.
+  for (const blockingGuardian of [
+    { pid: process.pid, host: currentHost, unknown: true },
+    { pid: deadPid, host: 'remote-host.invalid', unknown: true },
+  ]) {
+    const projectRoot = realpathSync(mkdtempSync(join(tmpdir(), 'js-superagent-settle-block-')));
+    writeFileSync(join(projectRoot, 'example.txt'), 'unchanged\n');
+    const dbPath = join(projectStateDirectory(projectRoot), 'state.sqlite');
+    const runtime = createProjectAgent({ projectRoot, workspace: 'copy', driver: { async run() {
+      const store = new Store(dbPath);
+      try {
+        const exec = store.getMeta('execution');
+        exec.guardians = [...(exec.guardians ?? []), deadGuardian, blockingGuardian];
+        store.setMeta('execution', exec);
+      } finally { store.close(); }
+      return { status: 'completed', summary: 'Should be held for inspection' };
+    } } }).init();
+    t.after(() => {
+      // Clear synthetic blocking guardian before cleanup so test teardown can close cleanly.
+      const store = new Store(dbPath);
+      try { store.deleteMeta('execution'); } finally { store.close(); }
+      try { runtime.close(); } catch {}
+      rmSync(projectRoot, { recursive: true, force: true });
+    });
+    runtime.submit({ text: 'Must hold for inspection' });
+    await assert.rejects(runtime.runNext(), /Driver settled while owned processes are still alive/);
+  }
+
+  // 3. Startup recovery: stale local ESRCH unknown:true entries in BOTH state.sqlite execution.guardians
+  //    and coordination.sqlite leases.guardians must recover cleanly on restart without PROJECT_EXECUTION_ACTIVE / PROJECT_GUARDIANS_ACTIVE.
+  {
+    const projectRoot = realpathSync(mkdtempSync(join(tmpdir(), 'js-superagent-startup-unknown-')));
+    writeFileSync(join(projectRoot, 'example.txt'), 'unchanged\n');
+    const dbPath = join(projectStateDirectory(projectRoot), 'state.sqlite');
+    const setup = createProjectAgent({ projectRoot, workspace: 'copy', driver: { async run() {
+      return { status: 'completed', summary: 'Initial run' };
+    } } }).init();
+    const first = setup.submit({ text: 'Initial run' });
+    assert.equal((await setup.runNext()).id, first.id);
+    const projectId = setup.projectId;
+    setup.close();
+
+    // Inject crashed execution with duplicate stale local ESRCH unknown:true guardians into state.sqlite
+    // and matching dead lease with duplicate unknown:true guardians into coordination.sqlite.
+    const store = new Store(dbPath);
+    try {
+      store.setMeta('execution', { ...deadOwner, token: 'crashed-token', runId: 'crashed-run',
+        guardians: [deadGuardian, deadUnknown, deadUnknown, deadUnknown] });
+    } finally { store.close(); }
+    const staleCoordinator = createMachineCoordinator({ projectRoot, projectId }, { directory: isolatedMachineDirectory(projectRoot), processIdentity: () => deadOwner });
+    staleCoordinator.register();
+    staleCoordinator.acquireLease('runtime', { guardians: [deadGuardian, deadUnknown, deadUnknown, deadUnknown] });
+
+    const restarted = createProjectAgent({ projectRoot, workspace: 'copy', driver: { async run() {
+      return { status: 'completed', summary: 'Recovered after restart' };
+    } } }).init();
+    t.after(async () => { await restarted.stop(); restarted.close(); rmSync(projectRoot, { recursive: true, force: true }); });
+    const second = restarted.submit({ text: 'Work after restart' });
+    const completed = await restarted.runNext();
+    assert.equal(completed.id, second.id);
+    assert.equal(completed.status, 'completed');
+  }
+
+  // 4. Startup fail-closed: live PID or remote-host unknown:true in state.sqlite execution.guardians
+  //    MUST still reject startup with PROJECT_EXECUTION_ACTIVE.
+  for (const blockingGuardian of [
+    { pid: process.pid, host: currentHost, unknown: true },
+    { pid: deadPid, host: 'remote-host.invalid', unknown: true },
+  ]) {
+    const projectRoot = realpathSync(mkdtempSync(join(tmpdir(), 'js-superagent-startup-block-')));
+    writeFileSync(join(projectRoot, 'example.txt'), 'unchanged\n');
+    const dbPath = join(projectStateDirectory(projectRoot), 'state.sqlite');
+    const setup = createProjectAgent({ projectRoot, workspace: 'copy', driver: { async run() {
+      return { status: 'completed', summary: 'Initial run' };
+    } } }).init();
+    setup.submit({ text: 'Pending work' });
+    setup.close();
+    const store = new Store(dbPath);
+    try {
+      store.setMeta('execution', { ...deadOwner, token: 'crashed-token', runId: 'crashed-run',
+        guardians: [deadGuardian, blockingGuardian] });
+    } finally { store.close(); }
+    const restarted = createProjectAgent({ projectRoot, workspace: 'copy', driver: { async run() {
+      assert.fail('Must not start while live or remote unknown guardian exists');
+    } } }).init();
+    t.after(() => { restarted.close(); rmSync(projectRoot, { recursive: true, force: true }); });
+    await assert.rejects(restarted.runNext(), { code: 'PROJECT_EXECUTION_ACTIVE' });
+  }
 });

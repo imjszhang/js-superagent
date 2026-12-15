@@ -1,6 +1,6 @@
 import { createExecutionBudget, EXECUTION_SCOPE } from './runtime/execution-budget.mjs';
 import { routingDigest, routingConflict, routingDenied, validateExplicitRoute, explicitRoutingDiagnostic } from './runtime/explicit-routing.mjs';
-import { runtimeOwner, childOwners, registerChildOwner, inspectRuntimeOwner, sameRuntimeOwner, isCurrentRuntimeOwner, nativeGuardianOwners } from './runtime-owner.mjs';
+import { runtimeOwner, addGuardianOwner, registerChildOwner, inspectRuntimeOwner, sameRuntimeOwner, isCurrentRuntimeOwner, nativeGuardianOwners } from './runtime-owner.mjs';
 import {createAssessmentRecordView, ASSESSMENT_CONTEXT_UNAVAILABLE} from './runtime/assessment-records.mjs';
 import { assertMaterialDestination } from './materials.mjs';
 import { combineContextReads, materialDestination } from './runtime/material-context.mjs';
@@ -1809,7 +1809,7 @@ export class ProjectRuntime {
     const input={intent:{kind:'operator',eventId:event.id,triggerIds:[id],...(event.references?.stopTicketId?{stopTicketId:event.references.stopTicketId}:{}),text:event.text.slice(0,16000),incomplete:event.text.length>16000},context:view.context,projectRoot:this.projectRoot,runId,
       deadlineAt:event.deadlineAt,timeoutMs:Math.max(1,Date.parse(event.deadlineAt)-Date.parse(this.#now())),signal:this.#assessmentAbort.signal,
       readContext:request=>callback(()=>view.reader.read(request)),checkpoint:()=>callback(()=>{}),
-      registerProcess:pid=>callback(owner=>{if(!Number.isSafeInteger(pid)||pid<=0||pid===process.pid)throw new Error('Invalid coordinator process');(owner.guardians??=[]).push(...childOwners(pid));this.#store.setMeta('coordinator:owner',owner);})};
+      registerProcess:pid=>callback(owner=>{if(!Number.isSafeInteger(pid)||pid<=0||pid===process.pid)throw new Error('Invalid coordinator process');registerChildOwner(owner.guardians??=[],pid);this.#store.setMeta('coordinator:owner',owner);})};
     try {
       const result=validateExplicitRoute(await assessor.routeExplicit({...input,intent:structuredClone(input.intent),context:structuredClone(input.context)}),input,view.reader.tickets());
       return check(owner=>{
@@ -1950,7 +1950,7 @@ export class ProjectRuntime {
         checkpoint: session => callback(() => this.#store.setMeta(sessionKey, driverSession(session))),
         registerProcess: pid => callback(owner => {
           if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) throw new Error('Invalid coordinator process');
-          (owner.guardians ??= []).push(...childOwners(pid)); this.#store.setMeta('coordinator:owner', owner);
+          registerChildOwner(owner.guardians ??= [], pid); this.#store.setMeta('coordinator:owner', owner);
         }) });
       guard(owner => {
         if(callbackError)throw callbackError;
@@ -2353,7 +2353,7 @@ export class ProjectRuntime {
       incomplete:candidate.triggers.length>20||candidate.triggers.some(trigger=>trigger.text.length>4000),ticketReferences:links.candidate.ticketReferences??[]},context:view.context,projectRoot:this.projectRoot,runId,
       deadlineAt,timeoutMs:Math.max(1,Date.parse(deadlineAt)-Date.parse(this.#now())),signal:this.#assessmentAbort.signal,
       readContext:request=>callback(()=>view.reader.read(request)),checkpoint:()=>callback(()=>{}),
-      registerProcess:pid=>callback(owner=>{if(!Number.isSafeInteger(pid)||pid<=0||pid===process.pid)throw new Error('Invalid coordinator process');(owner.guardians??=[]).push(...childOwners(pid));this.#store.setMeta('coordinator:owner',owner);})};
+      registerProcess:pid=>callback(owner=>{if(!Number.isSafeInteger(pid)||pid<=0||pid===process.pid)throw new Error('Invalid coordinator process');registerChildOwner(owner.guardians??=[],pid);this.#store.setMeta('coordinator:owner',owner);})};
     try {
       const result=validateExplicitRoute(await assessor.routeExplicit({...input,intent:structuredClone(input.intent),context:structuredClone(input.context)}),input,view.reader.tickets());
       return check(owner=>{
@@ -2586,7 +2586,7 @@ export class ProjectRuntime {
         checkpoint: session => guard(() => this.#store.setMeta(sessionKey, driverSession(session))),
         registerProcess: pid => guard(owner => {
           if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) throw new Error('Invalid coordinator process');
-          (owner.guardians ??= []).push(...childOwners(pid)); this.#store.setMeta('coordinator:owner', owner);
+          registerChildOwner(owner.guardians ??= [], pid); this.#store.setMeta('coordinator:owner', owner);
         }) });
       const recordCompletion = result => {
         const record = { ...recordBase, ...progress, status: 'finished', contextReads,
@@ -3568,7 +3568,7 @@ export class ProjectRuntime {
         const meta = this.#meta(id); meta[value.kind === 'prepare' ? 'preparation' : 'verification'] = value; this.#save(meta);
         const key = this.#store.getMeta(this.#executionKey())?.publicId === id ? this.#executionKey() : 'operation:owner';
         const owner = this.#store.getMeta(key);
-        if (owner && value.pid) { registerChildOwner(owner.guardians ??= [], value.pid); this.#store.setMeta(key, owner); }
+        if (owner && value.status === 'running' && value.pid) { registerChildOwner(owner.guardians ??= [], value.pid); this.#store.setMeta(key, owner); }
         this.#store.setMeta(`verification:${value.id}`, value);
       }) });
   }
@@ -3581,7 +3581,7 @@ export class ProjectRuntime {
   async #captureUI(id,phase,settings,signal) {
     return captureUIEvidence({projectRoot:this.projectRoot,workspace:this.getWorkspace(id),settings,phase,signal,persistProcess:value=>this.#store.atomic(()=>{
       const key=this.#store.getMeta(this.#executionKey())?.publicId===id?this.#executionKey():'operation:owner',owner=this.#store.getMeta(key);
-      if(owner&&value.pid){registerChildOwner(owner.guardians??=[],value.pid);this.#store.setMeta(key,owner);}
+      if(owner&&value.status==='running'&&value.pid){registerChildOwner(owner.guardians??=[],value.pid);this.#store.setMeta(key,owner);}
       this.#store.setMeta(`ui-capture:${value.id}`,value);
     })});
   }
@@ -5840,7 +5840,7 @@ export class ProjectRuntime {
       journal:{list:()=>this.#store.listMeta('managed-job:').map(row=>row.value),save:record=>journal(()=>{
         this.#store.setMeta(`managed-job:${record.id}`,record);
         if(!persistent){const current=this.#store.getMeta(this.#executionKey());current.guardians??=[];
-          for(const guard of record.guardians??[])if(!current.guardians.some(g=>sameRuntimeOwner(g,guard)))current.guardians.push(guard);
+          for(const guard of record.guardians??[])addGuardianOwner(current.guardians,guard);
           this.#store.setMeta(this.#executionKey(),current);}
       })},
       wakeParent:event=>journal(()=>{

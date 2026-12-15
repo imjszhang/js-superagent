@@ -445,7 +445,9 @@ export function createManagedJobs(options, shared) {
               verificationId: `job-${id}`, onControl: control => { state.executionControl = control; }, persist(value) {
                 if (!ACTIVE.has(record.status)) throw new Error('Job already ended');
                 record.execution = value;
-                for (const pid of [value.pid, value.childPid].filter(Number.isSafeInteger)) registerChildOwner(record.guardians,pid);
+                if (value.status === 'running') {
+                  for (const pid of [value.pid, value.childPid].filter(Number.isSafeInteger)) registerChildOwner(record.guardians, pid);
+                }
                 save(record);
                 if (Number.isSafeInteger(value.childPid)) state.settleCommandRegistration();
               } });

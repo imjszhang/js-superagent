@@ -449,3 +449,65 @@ test('holdSlot keeps the parent slot held during single and parallel waits while
   assert.equal((await waitFalse).status, 'completed');
   assert.deepEqual(f.slots.map(event => event.held), [false, true]);
 });
+
+test('command persist re-entry after captureProcessIdentity returns undefined keeps full identities and never appends unknown duplicates', async t => {
+  const original = childProcess.execFileSync;
+  const capturedPids = new Set();
+  let transientFailures = 0;
+  const probe = t.mock.method(childProcess, 'execFileSync', (file, args, options) => {
+    if (file === 'ps' && args.includes('lstart=') && Number(args[1]) !== process.pid) {
+      if (capturedPids.has(args[1])) {
+        transientFailures++;
+        throw Object.assign(new Error('simulated transient ps failure'), { code: 'EIO' });
+      }
+      const value = original(file, args, options);
+      if (value.trim() && !value.trim().startsWith('Z')) capturedPids.add(args[1]);
+      return value;
+    }
+    return original(file, args, options);
+  });
+  syncBuiltinESMExports();
+  const f = fixture(t);
+  const release = join(f.root, 'release-transient');
+  f.options.profiles.check.args = ['-e', `const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);}},5);`];
+  const manager = f.manager();
+  try {
+    const handle = manager.launch({ profileId: 'check' });
+    await until(() => manager.get(handle.id).guardians.length >= 2);
+    // Repeated persist() during running command (via background timeout metadata + normal lifecycle) must not append unknown:true.
+    writeFileSync(release, 'go');
+    const result = await handle.done;
+    assert.equal(result.status, 'completed');
+    assert.ok(result.guardians.length >= 2);
+    assert.ok(result.guardians.every(owner => !owner.unknown && owner.identityVersion === 2 && owner.birth));
+    assert.ok(transientFailures >= 1, 'expected at least one transient ps failure on re-entry');
+  } finally {
+    writeFileSync(release, 'cleanup');
+    await manager.close();
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('managed job recovery settles stale local ESRCH unknown guardians while holding live or remote unknowns', async t => {
+  const { runtimeOwner } = await import('../src/runtime-owner.mjs');
+  const exited = childProcess.spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  assert.equal(exited.status, 0);
+  const deadPid = exited.pid, currentHost = hostname();
+  const f = fixture(t), manager = f.manager(); t.after(() => manager.close());
+  const completed = await manager.launch({ profileId: 'child' }).done;
+  const oldBoot = { ...runtimeOwner(), bootSessionId: '11111111-1111-4111-8111-111111111111' };
+  const deadGuardian = { ...oldBoot, pid: deadPid, host: currentHost };
+  const deadUnknown = { pid: deadPid, host: currentHost, unknown: true };
+  f.records.set('recoverable', { ...structuredClone(completed), id: 'recoverable', token: 'recoverable', status: 'running', endedAt: undefined, completion: undefined, owner: oldBoot,
+    guardians: [deadGuardian, deadUnknown, deadUnknown, deadUnknown] });
+  f.records.set('live-unknown', { ...structuredClone(completed), id: 'live-unknown', token: 'live-unknown', status: 'running', endedAt: undefined, completion: undefined, owner: oldBoot,
+    guardians: [deadGuardian, { pid: process.pid, host: currentHost, unknown: true }] });
+  f.records.set('remote-unknown', { ...structuredClone(completed), id: 'remote-unknown', token: 'remote-unknown', status: 'running', endedAt: undefined, completion: undefined, owner: oldBoot,
+    guardians: [deadGuardian, { pid: deadPid, host: 'remote-host.invalid', unknown: true }] });
+  const reopened = f.manager(); t.after(() => reopened.close());
+  assert.deepEqual(reopened.recover(), { interrupted: 1, unverifiedOwners: 2 });
+  assert.equal(f.records.get('recoverable').status, 'interrupted');
+  assert.equal(f.records.get('live-unknown').status, 'running');
+  assert.equal(f.records.get('remote-unknown').status, 'running');
+});
