@@ -8,9 +8,18 @@ export const runtimeOwner = () => currentProcessIdentity();
 const diagnosticHostname = () => { try { return hostname(); } catch { return ''; } };
 export function childOwner(pid) { const owner = captureProcessIdentity(pid); return owner === undefined ? {pid,host:diagnosticHostname(),unknown:true} : owner; }
 export function childOwners(pid) { const owner = childOwner(pid); return owner === null ? [] : [owner]; }
-export function registerChildOwner(guardians, pid) {
-  const owner = childOwner(pid);
-  if (owner !== null && !guardians.some(guardian => sameRuntimeOwner(guardian, owner))) guardians.push(owner);
+export function registerChildOwner(guardians, pid, { capture = childOwner, inspect = inspectRuntimeOwner } = {}) {
+  const owner = capture(pid);
+  if (owner === null) return null;
+  if (owner.unknown) {
+    const existingLive = guardians.find(guardian => guardian && !guardian.unknown && guardian.pid === pid && inspect(guardian) !== 'dead');
+    if (existingLive) return existingLive;
+    const existingUnknown = guardians.find(guardian => guardian && guardian.unknown && guardian.pid === pid);
+    if (existingUnknown) return existingUnknown;
+    guardians.push(owner);
+    return owner;
+  }
+  if (!guardians.some(guardian => sameRuntimeOwner(guardian, owner))) guardians.push(owner);
   return owner;
 }
 
