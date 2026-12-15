@@ -103,7 +103,7 @@ test('runtime retries a legacy pre-session DSH failure using the ticket grant',a
   assert.equal(binding(runtime.getSession(ticket.id).id).managedJobs,false);
 });
 
-for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-rc.5']) test(`DSH ${nativeVersion} history inspection and native retry retain narrowed tools after runtime reopen`,async t=>{
+for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-rc.5', '0.3.0-rc.2']) test(`DSH ${nativeVersion} history inspection and native retry retain narrowed tools after runtime reopen`,async t=>{
   const f=fixture(t,`
     if(r.method==='session/prompt'&&!existsSync(join(process.env.DSH_HOME,'failed-once'))){
       writeFileSync(join(process.env.DSH_HOME,'failed-once'),'yes');
@@ -184,10 +184,25 @@ test('SDK 0.2.2-rc.5 keeps literal prompts, same-version sessions and exact capa
   assert.ok(facts.some(value => value.nativeVersion === '0.2.2-rc.5' && value.nativeHandoffSupported));
   assert.ok(f.pids.every(pid => !alive(pid)));
 });
-test('rc.5 profile blocks new native authorities in both roles without rewriting older profiles', async t => {
+test('SDK 0.3.0-rc.2 keeps literal prompts, same-version sessions and exact capability evidence', async t => {
+  const f = fixture(t, '', '0.3.0-rc.2'), facts = [];
+  assert.equal((await probeDsh(f.options)).version, '0.3.0-rc.2');
+  const first = await executeDshTurn(f.options, { ...f.input, checkpointNative: value => facts.push(value) });
+  const next = await executeDshTurn(f.options, { ...f.input, runId: randomUUID(), session: f.sessions[0], prompt: '/goal do not interpret this as a native command' });
+  assert.equal(next.sessionId, first.sessionId);
+  assert.equal(readFileSync(join(f.root, 'input.txt'), 'utf8'), '/goal do not interpret this as a native command');
+  assert.ok(facts.some(value => value.nativeVersion === '0.3.0-rc.2' && value.nativeHandoffSupported));
+  assert.ok(f.pids.every(pid => !alive(pid)));
+});
+test('rc.5 and 0.3.0-rc.2 profiles block new native authorities in both roles without rewriting older profiles', async t => {
   const paths = (f, session) => join(stateDir(f.root), 'harness/dsh', session.id, 'profiles/sdk/cordis.patch.yml');
-  const added = ['agent-team', 'tool-agent-team', 'office-kit', 'tool-office'];
-  for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-rc.5']) {
+  const rc5Added = ['agent-team', 'tool-agent-team', 'office-kit', 'tool-office'];
+  const rc2Added = [
+    'tool-document', 'cordis-host-runner', 'tool-cordis',
+    'action-cards', 'creation-recommendations', 'plugin-recommendations',
+    'mcp-manager', 'cli-account', 'upstream-skills',
+  ];
+  for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-rc.5', '0.3.0-rc.2']) {
     for (const role of ['worker', 'coordinator']) {
       const f = fixture(t, '', nativeVersion);
       await executeDshTurn(f.options, { ...f.input, role });
@@ -195,7 +210,8 @@ test('rc.5 profile blocks new native authorities in both roles without rewriting
       for (const id of ['plugin-manager', 'tool-plugin-manager', 'tool-subagent', 'tool-workflow', 'tool-working-directory', 'skill-office', 'web-fetch-http']) {
         assert.equal(patches.find(p => p.id === id)?.disabled, true, `${nativeVersion}/${role}/${id}`);
       }
-      for (const id of added) assert.equal(patches.some(p => p.id === id && p.disabled), nativeVersion === '0.2.2-rc.5', `${nativeVersion}/${id}`);
+      for (const id of rc5Added) assert.equal(patches.some(p => p.id === id && p.disabled), ['0.2.2-rc.5', '0.3.0-rc.2'].includes(nativeVersion), `${nativeVersion}/${id}`);
+      for (const id of rc2Added) assert.equal(patches.some(p => p.id === id && p.disabled), nativeVersion === '0.3.0-rc.2', `${nativeVersion}/${id}`);
       if (nativeVersion !== '0.2.1-rc.5') {
         for (const id of ['schedule', 'tool-schedule', 'tool-ask-user', 'present', 'connection', 'file-upload', 'tool-goal']) {
           assert.equal(patches.find(p => p.id === id)?.disabled, true, `${nativeVersion}/${id}`);
@@ -206,20 +222,20 @@ test('rc.5 profile blocks new native authorities in both roles without rewriting
     }
   }
 });
-test('upgrading either supported old binary to rc.5 preserves its binding and refuses before launch', async t => {
-  for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-alpha.2']) {
+test('upgrading supported old binaries to rc.5 or 0.3.0-rc.2 preserves binding and refuses before launch', async t => {
+  for (const [nativeVersion, targetVersion] of [['0.2.1-rc.5', '0.2.2-rc.5'], ['0.2.2-alpha.2', '0.2.2-rc.5'], ['0.2.2-rc.5', '0.3.0-rc.2']]) {
     const f = fixture(t, '', nativeVersion);
     await executeDshTurn(f.options, f.input);
     const session = f.sessions[0], home = join(stateDir(f.root), 'harness/dsh', session.id);
     const before = ['binding.json', 'profiles/sdk/cordis.patch.yml'].map(name => readFileSync(join(home, name), 'utf8'));
     const ownerCount = f.pids.length;
-    writeFileSync(f.options.executable, readFileSync(f.options.executable, 'utf8').replace(JSON.stringify(nativeVersion), '"0.2.2-rc.5"'));
+    writeFileSync(f.options.executable, readFileSync(f.options.executable, 'utf8').replace(JSON.stringify(nativeVersion), JSON.stringify(targetVersion)));
     await assert.rejects(executeDshTurn(f.options, { ...f.input, runId: randomUUID(), session }), /native version.*original executable/);
     assert.equal(f.pids.length, ownerCount, 'No native session process may start under another version');
     assert.deepEqual(['binding.json', 'profiles/sdk/cordis.patch.yml'].map(name => readFileSync(join(home, name), 'utf8')), before);
   }
 });
-for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-rc.5']) test(`SDK ${nativeVersion} native failure and cancellation cannot become successful output`,async t=>{
+for (const nativeVersion of ['0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-rc.5', '0.3.0-rc.2']) test(`SDK ${nativeVersion} native failure and cancellation cannot become successful output`,async t=>{
   const f=fixture(t,`if(r.method==='session/prompt'){answer({messageId:'i'});continue;}if(r.method==='session/wait')continue;`, nativeVersion);
   const controller=new AbortController();const running=executeDshTurn(f.options,{...f.input,signal:controller.signal});
   const assertion=assert.rejects(running,/cancel/);
@@ -343,7 +359,7 @@ test('host-only materials require the scoped read bridge and keep native default
   assert.throws(() => validateDshOptions(bounded, { role: 'coordinator' }));
 });
 
-for (const nativeVersion of ['0.2.2-alpha.2', '0.2.2-rc.5']) test(`host-only ${nativeVersion} Worker removes native file access, uses scoped instructions, and pins the mode on resume`, async t => {
+for (const nativeVersion of ['0.2.2-alpha.2', '0.2.2-rc.5', '0.3.0-rc.2']) test(`host-only ${nativeVersion} Worker removes native file access, uses scoped instructions, and pins the mode on resume`, async t => {
   const f = fixture(t, '', nativeVersion);
   writeFileSync(join(f.root, 'AGENTS.md'), 'UNGRANTED_CWD_INSTRUCTION');
   const resources = [{ resource: 'materials', id: 'material-root', value: { title: 'Authorized current materials' } }];

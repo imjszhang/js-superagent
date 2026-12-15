@@ -45,6 +45,7 @@ test('ready only permits verified preview identities; an ordinary active native 
   assert.deepEqual(validateNativeHandoff(record),record);
   assert.equal(validateNativeHandoff({...record,nativeVersion:'0.2.2-rc.5'}).nativeVersion,'0.2.2-rc.5');
   assert.equal(validateNativeHandoff({...record,nativeVersion:'0.2.3-alpha.2'}).nativeVersion,'0.2.3-alpha.2');
+  assert.equal(validateNativeHandoff({...record,nativeVersion:'0.3.0-rc.2'}).nativeVersion,'0.3.0-rc.2');
   assert.throws(()=>validateNativeHandoff({...record,nativeVersion:'0.2.1-rc.5'}));
   assert.throws(()=>validateNativeHandoff({...record,nativeVersion:'0.2.2-alpha.1'}));
   assert.throws(()=>validateNativeHandoff({...record,nativeVersion:'unknown'}));

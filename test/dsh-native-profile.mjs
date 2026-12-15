@@ -6,21 +6,26 @@ import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeDshTurn, probeDsh } from '../src/drivers/dsh.mjs';
+import { blocksDshDocumentAndRuntimeTools } from '../src/drivers/dsh-versions.mjs';
 
 assert.ok(process.env.DSH_EXECUTABLE, 'Set DSH_EXECUTABLE to the isolated native installation');
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-sdk-profile-')));
 let mode, calls = 0;
 const tools = {}, errors = [], owned = [];
-const expectedTools = {
-  worker: ['bash', 'edit', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'read', 'read_image', 'todo_write', 'write'],
+const expectedTools = version => ({
+  worker: [
+    ...(blocksDshDocumentAndRuntimeTools(version) ? ['apply_patch'] : []),
+    'bash', 'edit', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'read', 'read_image', 'todo_write', 'write',
+  ],
   coordinator: [], 'host-only': ['js_superagent_read', 'todo_write'],
-};
+});
+let nativeVersion;
 const server = createServer(async (req, res) => {
   try {
     let body = ''; for await (const part of req) body += part;
     const request = JSON.parse(body); calls++;
     tools[mode] = (request.tools ?? []).map(tool => tool.name).sort();
-    assert.deepEqual(tools[mode], expectedTools[mode], `Unexpected ${mode} native capability`);
+    assert.deepEqual(tools[mode], expectedTools(nativeVersion)[mode], `Unexpected ${mode} native capability`);
     assert.match(JSON.stringify(request.messages), /LITERAL_INPUT \/goal keep literal/);
     const text = JSON.stringify({ version: 2, state: 'ready', summary: 'Profile checked', artifacts: [], attention: null });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -39,7 +44,7 @@ process.env.JS_DSH_PROFILE_KEY = 'fake-loopback-only';
 const options = { executable: process.env.DSH_EXECUTABLE, model: 'deepseek-flash', timeoutMs: 20000, killGraceMs: 1000,
   backend: { auth: 'api-key', provider: 'deepseek-official', protocol: 'anthropic-messages', baseURL: `http://127.0.0.1:${server.address().port}/anthropic`, apiKeyEnv: 'JS_DSH_PROFILE_KEY' } };
 try {
-  const nativeVersion = (await probeDsh(options)).version;
+  nativeVersion = (await probeDsh(options)).version;
   for (mode of ['worker', 'coordinator', 'host-only']) {
     const config = mode === 'host-only' ? { ...options, permission: 'read-only', enableAgentTools: true, materialAccess: 'host-only' } : options;
     let session;

@@ -14,7 +14,7 @@ import { dshDigest, readDshHistory, inspectDshInputReceipts, inspectDshRecovery 
 import { loadDshProjectRules } from './dsh-project-rules.mjs';
 import { workerPolicyGuidance, workerPolicyObservation } from '../runtime/worker-policy.mjs';
 import { createDshExecutionObserver } from './dsh-observation.mjs';
-import { MIN_DSH_VERSION, DSH_VERSIONS, isSupportedDshVersion, supportsDshNativeHandoff, blocksDshTeamAndOfficeTools } from './dsh-versions.mjs';
+import { MIN_DSH_VERSION, DSH_VERSIONS, isSupportedDshVersion, supportsDshNativeHandoff, blocksDshTeamAndOfficeTools, blocksDshDocumentAndRuntimeTools } from './dsh-versions.mjs';
 import { ensureProjectStateDirectory } from '../state-paths.mjs';
 import { parseDshReport as report } from './dsh-report.mjs';
 export { parseDshReport } from './dsh-report.mjs';
@@ -113,6 +113,14 @@ function profile(home, options, cwd, role, nativeVersion) {
   // a second task authority or bypass the host-only material and workspace tools.
   // Append only for this version: saved profiles for earlier sessions stay exact.
   if (blocksDshTeamAndOfficeTools(nativeVersion)) disabled.push('agent-team', 'tool-agent-team', 'office-kit', 'tool-office');
+  // 0.3.0-rc.2 renames tool-office to tool-document and adds runtime inspection,
+  // action-card recommendations, MCP server management, and CLI-app registries to
+  // the shared bundles. Append only for >= 0.3.0-rc.2 so older profiles stay exact.
+  if (blocksDshDocumentAndRuntimeTools(nativeVersion)) disabled.push(
+    'tool-document', 'cordis-host-runner', 'tool-cordis',
+    'action-cards', 'creation-recommendations', 'plugin-recommendations',
+    'mcp-manager', 'cli-account', 'upstream-skills',
+  );
   if (options.permission === 'read-only') disabled.push('tool-bash', 'tool-pwsh', 'tool-jobs');
   if (role === 'coordinator') disabled.push('tool-fs', 'tool-fs-search', 'tool-todo');
   if (options.materialAccess === 'host-only') disabled.push('tool-fs', 'tool-fs-search');
