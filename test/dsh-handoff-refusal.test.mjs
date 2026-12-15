@@ -132,7 +132,7 @@ test('held DSH resume honors its active-turn cap without extending the saved lea
   assert.ok(f.pids.every(pid => !alive(pid)));
 });
 
-for (const nativeVersion of ['0.2.2-alpha.2', '0.2.2-rc.5']) test(`real ${nativeVersion} driver drains refused collector evidence and preserves old lease ownership`, async t => {
+for (const nativeVersion of ['0.2.2-alpha.2', '0.2.2-rc.5', '0.3.0-rc.2']) test(`real ${nativeVersion} driver drains refused collector evidence and preserves old lease ownership`, async t => {
   for (const resume of [true, false]) await t.test(resume ? 'second handoff refused' : 'first handoff refused', async t => {
     const f = sdkFixture(t, resume, nativeVersion);
     let result = await executeDshTurn(f.options, f.input('first'));

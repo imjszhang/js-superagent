@@ -30,6 +30,7 @@ test('native handoff records require exact supported release, owned processes an
   assert.deepEqual(validateNativeHandoff(value),value);assert.throws(()=>validateNativeHandoff({...value,nativeVersion:'0.2.1-rc.5'}));assert.throws(()=>validateNativeHandoff({...value,guardianPids:[]}));assert.throws(()=>validateNativeHandoff({...value,reportBoundary:{...value.reportBoundary,state:'ready'}}));
   assert.equal(validateNativeHandoff({...value,nativeVersion:'0.2.2-rc.5'}).nativeVersion,'0.2.2-rc.5');
   assert.equal(validateNativeHandoff({...value,nativeVersion:'0.2.3-alpha.2'}).nativeVersion,'0.2.3-alpha.2');
+  assert.equal(validateNativeHandoff({...value,nativeVersion:'0.3.0-rc.2'}).nativeVersion,'0.3.0-rc.2');
   assert.throws(()=>validateNativeHandoff({...value,nativeVersion:'0.2.2-alpha.1'}));
   assert.throws(()=>validateNativeHandoff({...value,nativeVersion:'unknown'}));
 });
