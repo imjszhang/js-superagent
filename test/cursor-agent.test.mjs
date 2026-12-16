@@ -22,11 +22,13 @@ import { spawn } from 'node:child_process';
 const args = process.argv.slice(2), mode = ${JSON.stringify(mode)};
 if (args.includes('--version')) { console.log(${JSON.stringify(version)}); process.exit(0); }
 const home = process.env.HOME, keychain = existsSync(join(home, 'Library', 'Keychains'));
-if (args[0] === 'status') { console.log(JSON.stringify({ status: 'x', isAuthenticated: mode !== 'unauth' && keychain })); process.exit(0); }
+if (args[0] === 'status') { console.log(JSON.stringify({ status: 'x', isAuthenticated: mode !== 'unauth' && keychain, ...(mode === 'dpop-status' ? { dpopKeyProtection: 'hardware', dpopKeyProvider: 'macos-secure-enclave-blob' } : {}) })); process.exit(0); }
 if (args[0] === 'models') { if (mode === 'unauth' || !process.env.CURSOR_API_KEY || process.env.AGENT_CLI_CREDENTIAL_STORE !== 'memory') { console.error('The provided API key is invalid.'); process.exit(1); } console.log('composer-2.5'); process.exit(0); }
 let prompt = ''; for await (const chunk of process.stdin) prompt += chunk;
-appendFileSync(join(home, 'fake-calls.jsonl'), JSON.stringify({ args, prompt, cwd: process.cwd(), apiKey: !!process.env.CURSOR_API_KEY, credentialStore: process.env.AGENT_CLI_CREDENTIAL_STORE ?? null, keychain, github: !!process.env.GITHUB_TOKEN, xdg: Object.keys(process.env).some(key => key.startsWith('XDG_')) }) + '\\n');
+appendFileSync(join(home, 'fake-calls.jsonl'), JSON.stringify({ args, prompt, cwd: process.cwd(), apiKey: !!process.env.CURSOR_API_KEY, apiKeyFile: !!(process.env.CURSOR_API_KEY_FILE || process.env.GROK_BUILD_API_KEY_FILE), credentialStore: process.env.AGENT_CLI_CREDENTIAL_STORE ?? null, keychain, github: !!process.env.GITHUB_TOKEN, xdg: Object.keys(process.env).some(key => key.startsWith('XDG_')) }) + '\\n');
 if (mode === 'unauth') { console.error("Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable."); process.exit(1); }
+if (mode === 'unauth-20261215') { console.error("Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable, or pass --api-key-file, or set CURSOR_API_KEY_FILE."); process.exit(1); }
+if (mode === 'dpop-key-unavailable') { console.error("This login's key (Secure Enclave) cannot be used right now: macOS Secure Enclave did not sign the DPoP proof within 10000 ms. The login is kept. Fix that and run the command again, run \`agent update\` if this build is older than the one you logged in with, or run \`agent login\` to sign in with a new key."); process.exit(1); }
 if (mode === 'hang') { setInterval(() => {}, 1000); await new Promise(() => {}); }
 const resume = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : null, id = resume ?? randomUUID();
 const chat = join(home, '.cursor', 'chats', createHash('md5').update(realpathSync(process.cwd())).digest('hex'), id);
@@ -252,4 +254,43 @@ test('Cursor accepts forward-compatible CalVer upgrades and rejects downgrades o
   const newerSession = f.sessions.at(-1);
   assert.equal(newerSession.id, newerSessionRun.sessionId);
   await assert.rejects(executeCursorTurn(f.options, { ...f.input, runId: randomUUID(), session: newerSession }), /native version/);
+});
+
+test('Cursor 2026.12.15 DPoP status/auth errors and API key file env isolation stay backward-compatible', async t => {
+  const f = fixture(t);
+  const v20261215 = '2026.12.15-99da7c2';
+  const prevKeyFile = process.env.CURSOR_API_KEY_FILE;
+  const prevGrokKeyFile = process.env.GROK_BUILD_API_KEY_FILE;
+  process.env.CURSOR_API_KEY_FILE = '/tmp/should-not-leak-cursor-key';
+  process.env.GROK_BUILD_API_KEY_FILE = '/tmp/should-not-leak-grok-key';
+  t.after(() => {
+    if (prevKeyFile === undefined) delete process.env.CURSOR_API_KEY_FILE; else process.env.CURSOR_API_KEY_FILE = prevKeyFile;
+    if (prevGrokKeyFile === undefined) delete process.env.GROK_BUILD_API_KEY_FILE; else process.env.GROK_BUILD_API_KEY_FILE = prevGrokKeyFile;
+  });
+
+  const dirNew = join(f.root, 'bin-20261215'); mkdirSync(dirNew);
+  const exeNew = fakeCursor(dirNew, 'ok', v20261215);
+  assert.equal((await probeCursor({ executable: exeNew })).version, v20261215);
+
+  const first = await executeCursorTurn(f.options, f.input);
+  const session = f.sessions[0];
+  const upgraded = await executeCursorTurn({ ...f.options, executable: exeNew }, { ...f.input, runId: randomUUID(), session });
+  assert.equal(upgraded.sessionId, first.sessionId);
+  assert.equal(f.calls().at(-1).apiKeyFile, false, 'CURSOR_API_KEY_FILE/GROK_BUILD_API_KEY_FILE must never leak to cursor-agent');
+
+  const dirDpopStatus = join(f.root, 'bin-dpop-status'); mkdirSync(dirDpopStatus);
+  const exeDpopStatus = fakeCursor(dirDpopStatus, 'dpop-status', v20261215);
+  const registry = createHarnessRegistry();
+  const personal = registry.loginProbe({ driver: 'cursor-agent', ...f.options, executable: exeDpopStatus }, { execFileSync });
+  assert.equal(personal.status, 'passed');
+
+  const dirUnauthNew = join(f.root, 'bin-unauth-20261215'); mkdirSync(dirUnauthNew);
+  const exeUnauthNew = fakeCursor(dirUnauthNew, 'unauth-20261215', v20261215);
+  await assert.rejects(executeCursorTurn({ ...f.options, executable: exeUnauthNew }, { ...f.input, runId: randomUUID() }),
+    error => error.code === 'AUTH' && /not signed in/.test(error.message));
+
+  const dirDpopErr = join(f.root, 'bin-dpop-err'); mkdirSync(dirDpopErr);
+  const exeDpopErr = fakeCursor(dirDpopErr, 'dpop-key-unavailable', v20261215);
+  await assert.rejects(executeCursorTurn({ ...f.options, executable: exeDpopErr }, { ...f.input, runId: randomUUID() }),
+    error => error.code === 'AUTH' && /login key is unavailable/.test(error.message));
 });
