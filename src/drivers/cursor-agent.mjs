@@ -77,9 +77,10 @@ function redactor(secret) {
     return result.replace(/\b(?:crsr_[A-Za-z\d]{16,}|gh[pousr]_[A-Za-z\d_]+|github_pat_[A-Za-z\d_]+|sk-[A-Za-z\d_-]{12,})\b/g, '[redacted]');
   };
 }
-function failureCode(stderr) {
-  if (/Authentication required|Not logged in/i.test(stderr)) return 'AUTH';
-  if (/Cannot use this model/i.test(stderr)) return 'BAD_REQUEST';
+function failureInfo(stderr) {
+  if (/Authentication required|Not logged in/i.test(stderr)) return { code: 'AUTH', message: 'Cursor is not signed in for this execution' };
+  if (/This login's key \(.+\) cannot be used right now/i.test(stderr)) return { code: 'AUTH', message: 'Cursor login key is unavailable for this execution' };
+  if (/Cannot use this model/i.test(stderr)) return { code: 'BAD_REQUEST', message: 'Cursor rejected the configured model' };
   return null;
 }
 /** One print-mode turn. The caller owns authorization; the CLI owns nothing after it exits. */
@@ -157,8 +158,8 @@ async function executeCursorTurnBounded(value, input) {
   } catch (error) {
     transport?.abort(error); try { await transport?.closed; } catch { /* Original failure retained after ownership cleanup. */ }
     const failure = new Error(redact(String(error.message ?? error)));
-    const code = failureCode(stderrTail);
-    if (code) { failure.code = code; failure.message = code === 'AUTH' ? 'Cursor is not signed in for this execution' : 'Cursor rejected the configured model'; }
+    const classified = failureInfo(stderrTail);
+    if (classified) { failure.code = classified.code; failure.message = classified.message; }
     throw failure;
   } finally {
     if (role !== 'coordinator') observation.end(input.signal?.aborted ? 'cancelled' : successful ? 'completed' : 'failed');
