@@ -15,6 +15,7 @@ import { createMachineCoordinator, captureProcessIdentity, inspectProcessOwner }
 import { acceptServiceHeartbeat, evaluateServiceHealth, inspectServiceProcesses } from './service-health.mjs';
 import { patrolService } from './service-patrol.mjs';
 import { projectStateDirectory, stateHome } from './state-paths.mjs';
+import { meshServiceNode } from './mesh-service-node.mjs';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_CLI = resolve(dirname(MODULE_PATH), '../bin/js-superagent.mjs');
@@ -352,7 +353,8 @@ export function createServiceManager(options = {}, dependencies = {}) {
     }
     assertFeishuServiceConfig(current);
     const searchPath = process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin';
-    const nodeExecutable = executable(options.nodeExecutable ?? process.execPath, searchPath);
+    const selectedNode = meshServiceNode(projectRoot, options.nodeExecutable);
+    const nodeExecutable = executable(selectedNode ?? options.nodeExecutable ?? process.execPath, searchPath);
     const executionDriver = validatedExecution.driver;
     const executorExecutable = executable(launch.executable, searchPath);
     const ghExecutable = current.github && !current.github.app ? executable(current.github.executable ?? 'gh', searchPath) : null;
@@ -364,6 +366,7 @@ export function createServiceManager(options = {}, dependencies = {}) {
     // LaunchAgents do not inherit the terminal's network settings. Persist only credential-free proxy references.
     Object.assign(environment, proxyEnvironment(process.env));
     if (process.env.JS_SUPERAGENT_HOME) environment.JS_SUPERAGENT_HOME = stateHome();
+    if (selectedNode) meshServiceNode(projectRoot, nodeExecutable, environment.PATH ?? '');
     const requiredEnvironment = launch.credentialEnvNames;
     const environmentFile = options.environmentFile ?? persisted?.environmentFile;
     if (environmentFile !== undefined) checkedPath(environmentFile);
@@ -509,6 +512,7 @@ export function createServiceManager(options = {}, dependencies = {}) {
   }
   function startControlled(intent) {
     const manifest = owned();
+    meshServiceNode(projectRoot, manifest.nodeExecutable ?? '', manifest.environment?.PATH ?? '');
     if (manifest.schemaVersion !== 2) throw new Error('Legacy service installation requires explicit uninstall/reinstall before start');
     if (manifest.restartPolicy !== 'on-failure') throw new Error('Legacy service restart policy requires service install while stopped before start');
     const state = loaded();
@@ -537,7 +541,8 @@ export function createServiceManager(options = {}, dependencies = {}) {
     return status();
   }
   function start() {
-    owned();
+    const installed = owned();
+    meshServiceNode(projectRoot, installed.nodeExecutable ?? '', installed.environment?.PATH ?? '');
     const state = loaded();
     if (!state.running || status().stopPending) assertStoppedProcesses(directory, state, dependencies);
     return startControlled(saveIntent('running'));
@@ -548,7 +553,11 @@ export function createServiceManager(options = {}, dependencies = {}) {
     return status();
   }
   function stop() {owned();saveIntent('stopped');return stopControlled();}
-  function restart() {owned();const intent=saveIntent('stopped');stopControlled();assertIntent(intent);return startControlled(saveIntent('running'));}
+  function restart() {
+    const installed = owned();
+    meshServiceNode(projectRoot, installed.nodeExecutable ?? '', installed.environment?.PATH ?? '');
+    const intent=saveIntent('stopped');stopControlled();assertIntent(intent);return startControlled(saveIntent('running'));
+  }
   function uninstall() {
     if (!owned(false)) {
       if (stat(plistPath) || loaded().loaded) throw new Error('Refusing to remove an unowned service');

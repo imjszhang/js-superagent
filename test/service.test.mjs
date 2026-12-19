@@ -178,7 +178,7 @@ test('a newer package entry can inspect, stop and uninstall the same project ins
   const f = fixture(t); f.manager.install(); f.manager.start();
   const nextPackage = join(f.base, 'new-package'); mkdirSync(nextPackage);
   let serviceSource = readFileSync(modulePath, 'utf8');
-  for (const dependency of ['config.mjs', 'channels/feishu.mjs', 'harness/registry.mjs', 'database-maintenance.mjs', 'machine-coordination.mjs', 'service-health.mjs', 'service-patrol.mjs', 'state-paths.mjs']) {
+  for (const dependency of ['config.mjs', 'channels/feishu.mjs', 'harness/registry.mjs', 'database-maintenance.mjs', 'machine-coordination.mjs', 'service-health.mjs', 'service-patrol.mjs', 'state-paths.mjs', 'mesh-service-node.mjs']) {
     serviceSource = serviceSource.replaceAll(`'./${dependency}'`, JSON.stringify(pathToFileURL(join(dirname(modulePath), dependency)).href));
   }
   writeFileSync(join(nextPackage, 'service.mjs'), serviceSource);

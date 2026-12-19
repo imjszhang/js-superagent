@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0-alpha.11 — 2026-12-19
+
+- Honor the optional private JS Mesh interpreter pin when installing a background service. Reject conflicting Node paths, unsafe pins and drifted launch environments before start or restart.
+- Keep stop and uninstall available for recovery. Unenrolled projects retain normal runtime selection. No changes to project data, schema or schedules.
+- Include the Cursor Agent DPoP key-unavailable classification previously merged in #48.
+
 ## 0.18.0-alpha.10 — 2026-12-15
 
 - Adapt the `dsh-sdk` native profile and version ladder in `src/drivers/dsh.mjs` and `src/drivers/dsh-versions.mjs` for `@deepseek-ai/dsh@0.3.0-rc.2` while preserving backward compatibility with earlier supported `0.2.x` releases (#46).

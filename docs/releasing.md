@@ -1,6 +1,10 @@
 # Versioning and npm release
 
-## Current status
+## 0.18.0-alpha.11
+
+The alpha channel includes the native service guard for projects enrolled in JS Mesh. Exercise install, drift rejection and teardown with an isolated home before deployment. Existing applications keep their own version selections and rollout policies.
+
+## Previous publication
 
 Version `0.18.0-alpha.2` was published through GitHub trusted publishing on 2026-11-30. The registry archive, signatures, provenance and clean consumers are verified; see the [publication record](#0180-alpha2-publication). It repairs explicit-routing field guidance, format correction and call diagnostics while preserving original intent, authority, deadlines and consumer schedules. Publication does not automatically deploy or replay historical requests.
 
